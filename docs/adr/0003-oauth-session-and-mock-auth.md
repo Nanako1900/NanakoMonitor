@@ -22,10 +22,10 @@
    - 调用 `/oauth/userinfo` 读取 `sub`、`name`、`picture` 后,**立即在内存作用域丢弃** Nanako `access_token` 与 `refresh_token`(可选异步尽力调用 `/oauth/revoke` 撤销刚签发的令牌,失败仅记脱敏错误码,不落库、不打印令牌值),严格满足 `AC-46`。
 2. **服务端 SQLite 会话表 + 每次请求实时复核 `ADMIN_SUBS`**:
    - 验证 `sub` 属于内存白名单集合 `ADMIN_SUBS` 后,面板生成 32 字节随机高熵会话令牌,客户端 Cookie `nanako_session` 仅持有该令牌(`HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=604800`),SQLite `sessions` 表仅存其 `SHA-256` 哈希、`sub`、`name`、`picture`、`expires_at`。
-   - 每次请求管理页面或 `/api/v1/admin/*` 时,鉴权中间件同时检查:(a) `sessions` 表存在且未过期;(b) `session.sub` 仍在当前进程启动时加载的 `ADMIN_SUBS` 集合中。若已被移出 `ADMIN_SUBS`,立即删除该会话记录、关闭关联的 `/api/v1/admin/ws` 连接并返回 `403`(`AC-5`)。
+   - 每次请求管理页面或 `/api/v1/admin/*` 时,鉴权中间件同时检查:(a) `sessions` 表存在且未过期(否则返回 `401 UNAUTHORIZED`);(b) `session.sub` 仍在当前进程启动时加载的 `ADMIN_SUBS` 集合中。若已被移出 `ADMIN_SUBS`(或 `ADMIN_SUBS` 为空),立即删除该会话记录、关闭关联的 `/api/v1/admin/ws` 连接并返回 `403 FORBIDDEN`(`AC-5`、`AC-8`)。
    - 退出登录(`POST /api/v1/admin/session/logout`)直接 `DELETE FROM sessions WHERE token_hash = ?`、立即以 Close `4401` 断开绑定该会话的所有活跃 `/api/v1/admin/ws` 连接并清除 Cookie,旧 Cookie 立刻返回 `401`(`AC-6`);后台心跳同样在会话满 7 天到期时主动断开对应管理端 WebSocket。
 3. **写操作强制同源 `Origin` 校验**:
-   - 对 `/api/v1/admin/*` 的 `POST`、`PUT`、`PATCH`、`DELETE` 请求,中间件解析请求头 `Origin`(必须存在且归一化后的 `scheme://host[:port]` 与 `PUBLIC_URL` 的 Origin 完全相等),不一致或缺失一律返回 `403 ORIGIN_MISMATCH`(`AC-9`)。
+   - 在通过上述会话校验(`401 UNAUTHORIZED`)与 `ADMIN_SUBS` 白名单校验(`403 FORBIDDEN`)之后,对 `/api/v1/admin/*` 的 `POST`、`PUT`、`PATCH`、`DELETE` 请求及 `/api/v1/admin/ws` 握手请求,中间件解析请求头 `Origin`(必须存在且归一化后的 `scheme://host[:port]` 与 `PUBLIC_URL` 的 Origin 完全相等),不一致或缺失一律返回 `403 ORIGIN_MISMATCH`(`AC-9`)。
 4. **编译期与运行期双重隔离的本地假 OAuth 服务**:
    - **编译期隔离**:假 OAuth 服务实现(`internal/testutil/fakeoauth` 及端到端测试独立二进制 `cmd/fakeoauth`)全部置于 Go 构建标签 `//go:build testoauth` 下,**生产构建的 `nanako-server` 镜像中绝不编译任何假 OAuth 代码或子命令**。
    - **运行期门禁**:`NANAKO_OAUTH_BASE_URL` 未设置时固定为 `https://api.nanako.org`。判断是否为官方地址时,仅允许裁剪末尾单个可选 `/`,随后**对规范化后的完整字符串做精确全等比较**(`normalized == "https://api.nanako.org" || normalized == "https://www.nanako.org"`),**严禁使用前缀匹配(`HasPrefix`)**(防止 `https://api.nanako.org.evil.com` 绕过);若不等于上述两个官方地址之一,面板启动时**默认直接输出致命错误并退出(`exit 1`)**,仅当同时显式设置 `NANAKO_TEST_MODE=true` 时才允许启动并持续打印测试模式 `WARN` 日志,杜绝生产环境误配接入假登录服务。

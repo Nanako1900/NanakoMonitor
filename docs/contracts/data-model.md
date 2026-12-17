@@ -38,6 +38,7 @@
 说明:
 - 所有时间戳均为 **UTC Unix 秒**(`INTEGER NOT NULL`),API 层对机器/会话元数据时统一格式化为 RFC 3339 UTC 字符串(如 `2026-12-17T10:30:00Z`),时序数组直接传输整数秒以供前端 `uPlot` 直接消费并按浏览器本地时区渲染。
 - 主键 ID(`machines.id`、`ping_targets.id`)使用服务端生成的 UUID v7 或小写 UUID v4 字符串(36 字符)。
+- 指标表中所有 `*_bytes` 列单位均为字节(bytes),所有 `*_bps` 速率列(`disk_read_bps`、`disk_write_bps`、`net_rx_bps`、`net_tx_bps`、`net_rx_max_bps`、`net_tx_max_bps`)单位均为**字节/秒(bytes/s,非 bit/s)**。
 - 迁移至 PostgreSQL 时,仅需移除 `WITHOUT ROWID` 子句并将 `INTEGER` 时间戳/字节数列映射为 `BIGINT`。
 
 ```sql

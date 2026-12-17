@@ -8,18 +8,18 @@ info:
     ### 认证与权限矩阵
     1. **公开接口(`/healthz`、`/api/v1/public/*`)**:无需登录。所有公开响应在结构体层面物理隔离,绝不包含任何 IP 地址(含机器 IP 与目标地址)、主机名、`agent_key` 及未公开机器(`is_public = false`)的任何信息(`AC-39`、`AC-40`、`AC-41`)。访问不存在或未公开的 `machine_id` 统一返回 `404 MACHINE_NOT_FOUND`。
     2. **登录路由(`/admin`、`/auth/login`、`/auth/callback`)**:仅使用 Nanako OAuth 2.0 手动配置的四个端点,启用 PKCE(`S256`)与 `state`,`scope` 仅申请 `profile`。登录通过后签发 `nanako_session` Cookie(`HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=604800`),面板绝不持久化或打印 Nanako 的 `access_token` / `refresh_token`(`AC-1`..`AC-8`、`AC-46`)。
-    3. **管理接口(`/api/v1/admin/*`)**:要求携带有效 `nanako_session` Cookie,且服务端每次请求实时复核 `session.sub` 仍在当前进程 `ADMIN_SUBS` 白名单内(`AC-1`、`AC-5`、`AC-6`);所有管理员权限相同。所有写操作(`POST`、`PUT`、`PATCH`、`DELETE`)及 `/api/v1/admin/ws` 强制要求请求头 `Origin` 存在且与 `PUBLIC_URL` 的 Origin 完全一致,否则返回 `403 ORIGIN_MISMATCH`(`AC-9`)。
+    3. **管理接口(`/api/v1/admin/*`)**:要求携带有效 `nanako_session` Cookie,且服务端每次请求按固定顺序执行鉴权:(1) 会话缺失、过期或已退出时返回 `401 UNAUTHORIZED`(`AC-1`、`AC-6`、`AC-7`);(2) 实时复核 `session.sub` 是否仍在当前进程 `ADMIN_SUBS` 白名单内,若白名单为空或账号已被移出,立即删除该会话、关闭关联管理端 WS 并返回 `403 FORBIDDEN`(`AC-5`、`AC-8`);(3) 对所有写操作(`POST`、`PUT`、`PATCH`、`DELETE`)及 `/api/v1/admin/ws`,在通过前两步后强制校验请求头 `Origin` 存在且与 `PUBLIC_URL` 的 Origin 完全一致,否则返回 `403 ORIGIN_MISMATCH`(`AC-9`)。所有管理员权限相同。
     4. **Agent 接入(`/api/v1/agent/ws`)**:在 HTTP Upgrade 头携带 `Authorization: Bearer <agent_key>`,校验失败直接返回 `401 INVALID_AGENT_KEY`,不升级连接且不自动新建机器(`AC-15`)。帧协议详见 `docs/contracts/agent-ws-protocol.md`。
 
     ### 排序、分页与幂等约定
     - **分页**:第一期设计目标为机器 ≤ 100 台、Ping 目标 ≤ 30 个,列表接口均一次返回全量有序数组,不分页。
-    - **排序**:机器列表与目标列表均固定按 `sort_order ASC, created_at ASC, id ASC` 确定性排序(`AC-20`);时序数组固定按 `timestamps` 严格升序返回。
-    - **幂等**:`GET`、`PUT /api/v1/admin/machine-order`、`POST /api/v1/admin/session/logout` 为幂等操作;`DELETE` 删除不存在资源返回 `404`;`POST /api/v1/admin/machines/{machine_id}/regenerate-key` 每次调用均轮换新 key 并立即断开旧 Agent 连接(`AC-13`)。
+    - **排序**:服务端在机器列表、目标列表及 WebSocket 首帧 `snapshot` 中均固定按 `sort_order ASC, created_at ASC, id ASC` 确定性排序(`AC-20`);时序数组固定按 `timestamps` 严格升序返回。公开端 `PublicMachineSummary` 不暴露 `created_at`;浏览器端收到增量 `machine_upserted` 事件时,已存在的机器原地替换、新出现的机器先追加到末尾,随后按 `sort_order ASC` 执行稳定排序(同值保持原有相对位置),下次收到 `snapshot` 或重新加载列表时以服务端顺序覆盖(详见 `docs/contracts/browser-ws-protocol.md` §2.3)。
+    - **幂等**:`GET`、`PUT /api/v1/admin/machine-order`、`POST /api/v1/admin/session/logout` 为幂等操作;`DELETE` 删除不存在资源返回 `404`;`POST /api/v1/admin/machines/{machine_id}/regenerate-key` 每次调用均轮换新 key、立即断开旧 Agent 连接、立即将该机器置为离线(`online = false`、`latest_metrics = null`)并立即推送 `online = false` 的 `machine_upserted`(`AC-13`)。
 
     ### 错误码总表
     | HTTP 状态码 | `error.code` | 触发条件 |
     |---|---|---|
-    | `400` | `VALIDATION_ERROR` | 请求 JSON 格式非法、字段为空/超长(如机器名不在 1–50 字符)、目标地址格式非法、TCP 端口不在 1–65535 或 ICMP 误传端口(`AC-10`、`AC-31`) |
+    | `400` | `VALIDATION_ERROR` | 请求 JSON 格式非法、字段为空/超长(如机器名不在 1–50 字符)、目标地址格式非法、TCP 端口不在 1–65535、ICMP 误传端口,或 `scope = selected` 时 `machine_ids` 为空/含未知或重复机器 ID(`AC-10`、`AC-31`、`AC-32`) |
     | `400` | `INVALID_RANGE` | `range` 查询参数不在 `1h, 6h, 24h, 7d, 30d, 1y` 枚举内(`AC-27`) |
     | `400` | `WEBSOCKET_UPGRADE_REQUIRED` | 直接以普通 HTTP 调用 `/ws` 端点而未携带合法的 WebSocket Upgrade 头 |
     | `401` | `UNAUTHORIZED` | 管理接口未携带 `nanako_session` Cookie、会话已过期(超过 7 天)或已点击退出失效(`AC-1`、`AC-6`、`AC-7`) |
@@ -92,7 +92,7 @@ paths:
         服务端拦截 `/admin` 及其所有前端子路由(`/admin/*`):
         - 未登录或会话已失效时,直接生成 PKCE + `state` 临时 Cookie(`nanako_oauth`)并返回 `302` 跳转到 Nanako `/oauth/authorize` 授权页(`AC-1`)。
         - 已登录且 `sub` 在 `ADMIN_SUBS` 内时,返回 `200` 管理后台前端 SPA HTML(`AC-2`)。
-        - `ADMIN_SUBS` 为空或未设置时,返回 `403` 中文无权限提示页,不允许任何人进入后台(`AC-8`)。
+        - `ADMIN_SUBS` 为空或未设置,或已登录会话的 `sub` 已被移出 `ADMIN_SUBS`(此时同步删除失效会话)时,返回 `403` 中文提示页,不允许进入后台(`AC-5`、`AC-8`)。所有服务端渲染的 `403` 登录结果页指向 `/` 的链接文案统一为`返回公开首页`。
       operationId: getAdminEntryPage
       security: []
       responses:
@@ -117,12 +117,12 @@ paths:
                 type: string
                 example: nanako_oauth=eyJzdGF0ZSI6...; Path=/auth/callback; Max-Age=600; HttpOnly; Secure; SameSite=Lax
         '403':
-          description: ADMIN_SUBS 为空或当前会话已被移出白名单(AC-5、AC-8)
+          description: ADMIN_SUBS 为空或当前会话已被移出白名单(AC-5、AC-8;返回首页链接文字统一为"返回公开首页")
           content:
             text/html:
               schema:
                 type: string
-              example: '<!doctype html><html lang="zh-CN"><body><h1>无权限访问管理后台</h1><p>当前未配置管理员或账号无权限。</p><a href="/">返回公开面板</a></body></html>'
+              example: '<!doctype html><html lang="zh-CN"><body><h1>无权限访问管理后台</h1><p>当前未配置管理员或账号无权限。</p><a href="/">返回公开首页</a></body></html>'
 
   /auth/login:
     get:
@@ -154,12 +154,12 @@ paths:
                 type: string
                 example: nanako_oauth=eyJzdGF0ZSI6...; Path=/auth/callback; Max-Age=600; HttpOnly; Secure; SameSite=Lax
         '403':
-          description: ADMIN_SUBS 为空,禁止登录(AC-8)
+          description: ADMIN_SUBS 为空,禁止登录(AC-8;返回首页链接文字统一为"返回公开首页")
           content:
             text/html:
               schema:
                 type: string
-              example: '<!doctype html><html lang="zh-CN"><body><h1>后台登录未启用</h1><p>管理员白名单为空。</p><a href="/">返回首页</a></body></html>'
+              example: '<!doctype html><html lang="zh-CN"><body><h1>后台登录未启用</h1><p>管理员白名单为空。</p><a href="/">返回公开首页</a></body></html>'
 
   /auth/callback:
     get:
@@ -169,7 +169,7 @@ paths:
         1. 校验查询参数 `state` 非空且与 `nanako_oauth` Cookie 一致,且无上游 `error`(`AC-4`)。
         2. 以 `application/x-www-form-urlencoded` + `client_secret_post` + `code_verifier` 调用 `/oauth/token`,再调用 `/oauth/userinfo` 读取 `sub`、`name`、`picture`,随后立即丢弃 Nanako 的 `access_token` 与 `refresh_token`(`AC-46`)。
         3. 若 `sub` 在 `ADMIN_SUBS` 中:写入 `sessions` 表,下发 7 天有效期的 `nanako_session` Cookie(`HttpOnly; Secure; SameSite=Lax`)并 `302` 进入 `/admin`(`AC-2`、`AC-7`)。
-        4. 若 `sub` 不在 `ADMIN_SUBS` 中:不创建会话,返回 `403` "无权限"页面(`AC-3`)。
+        4. 若 `sub` 不在 `ADMIN_SUBS` 中:不创建会话,返回 `403` "无权限"页面并附 `<a href="/">返回公开首页</a>` 链接(`AC-3`;三处服务端 403 HTML 页返回链接文字统一为"返回公开首页")。
         5. 若 `state` 不匹配或换取 token / userinfo 失败:不创建会话,返回 `400` "登录失败"页面并附 `<a href="/auth/login">重新登录</a>` 入口(`AC-4`)。
       operationId: handleOAuthCallback
       security: []
@@ -225,7 +225,7 @@ paths:
     get:
       tags: [Public]
       summary: 获取所有公开机器总览列表(AC-20、AC-39、AC-40、AC-41、AC-43)
-      description: '按 `sort_order ASC, created_at ASC, id ASC` 返回所有 `is_public = true` 的机器最新状态。没有公开机器时返回空数组 `machines: []`(`AC-43`)。响应严格不含 IP、主机名、key 及未公开机器(`AC-40`)。'
+      description: '按 `sort_order ASC, created_at ASC, id ASC` 返回所有 `is_public = true` 的机器最新状态。没有公开机器时返回空数组 `machines: []`(`AC-43`)。响应严格不含 IP、主机名、key、`created_at` 及未公开机器(`AC-40`);客户端收到 WebSocket `machine_upserted` 时按 `sort_order ASC` 执行稳定排序(同值机器保持原有相对位置,新加入机器排在同值机器之后),重连 `snapshot` 或重新请求本接口时对齐服务端顺序。'
       operationId: listPublicMachines
       security: []
       responses:
@@ -292,7 +292,7 @@ paths:
     get:
       tags: [Public]
       summary: 获取单台公开机器详情及关联 Ping 目标元数据(AC-37、AC-39、AC-40、AC-41)
-      description: 返回指定公开机器的完整实时状态及当前对其生效的 Ping 目标列表(目标对象仅含 `id`、`name`、`type`、`sort_order`,不含目标 IP/域名地址以满足 `AC-40`)。若机器不存在或 `is_public = false`,统一返回 `404`。
+      description: '返回指定公开机器的完整实时状态及当前对其**生效**的 Ping 目标列表(按 `sort_order ASC, created_at ASC, id ASC` 排序;目标对象仅含 `id`、`name`、`type`、`sort_order`,不含目标 IP/域名地址以满足 `AC-40`)。"对该机器生效"统一定义为:目标未删除(`deleting = 0`)、处于启用状态(`enabled = true`),且应用范围覆盖该机器(`scope = all`,或 `scope = selected` 且 `machine_ids` 包含该机器)。**已停用(`enabled = false`)或不在该机器应用范围内的目标均不出现在 `ping_targets` 中**(停用期间其已落库的历史数据保留在数据库内,重新启用后恢复返回)。若机器不存在或 `is_public = false`,统一返回 `404`。'
       operationId: getPublicMachine
       security: []
       parameters:
@@ -437,7 +437,10 @@ paths:
       tags: [Public]
       summary: 获取公开机器 Ping 延迟与丢包历史时序数据(AC-27、AC-29、AC-36、AC-37)
       description: |
-        按 `range` 自动路由到 `1m`(`1h`/`6h`/`24h`)、`5m`(`7d`/`30d`)或 `1h`(`1y`)精度表,单次请求返回该机器全部生效目标(或指定 `target_id`)的时序曲线。
+        按 `range` 自动路由到 `1m`(`1h`/`6h`/`24h`)、`5m`(`7d`/`30d`)或 `1h`(`1y`)精度表,单次请求返回该机器当前全部**生效**目标(定义同详情接口:`deleting = 0`、`enabled = true` 且 `scope` 覆盖该机器,按 `sort_order ASC, created_at ASC, id ASC` 排序;**已停用或不在该机器应用范围内的目标不出现在 `targets` 中**)的时序曲线。传入查询参数 `target_id` 时仅在当前生效目标中按该 ID 过滤(若该目标不存在、已停用或未对该机器生效,返回 `200` 且 `targets: []`)。
+        **历史为空时的返回形状**:
+        1. 该机器有生效目标,但在 `[from_ts, to_ts]` 时间范围内尚无探测记录:生效目标**仍完整保留在 `targets` 数组中**,其 `series` 内 8 个列式数组均为空数组 `[]`(绝不为 `null`)。
+        2. 当前没有任何对该机器生效的目标(或 `target_id` 未命中任何生效目标):`targets` 返回空数组 `[]`。
         当某时段目标完全不可达时,`loss_rate` 为 `100.0`,对应的 `min_rtt_ms`/`avg_rtt_ms`/`max_rtt_ms`/`jitter_ms` 元素为 `null`(`AC-36`)。响应中不含目标 IP 或域名(`AC-40`)。
       operationId: getPublicMachinePing
       security: []
@@ -452,26 +455,73 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PingHistoryResponse'
-              example:
-                machine_id: 0198c4a1-1111-7000-8000-000000000001
-                range: 1h
-                step_seconds: 60
-                from_ts: 1797500880
-                to_ts: 1797504480
-                targets:
-                  - target_id: 0198c4a1-0000-7000-8000-000000000001
-                    name: 北京电信
-                    type: icmp
-                    sort_order: 1
-                    series:
-                      timestamps: [1797504420, 1797504480]
-                      sent_count: [60, 60]
-                      loss_count: [0, 60]
-                      loss_rate: [0.0, 100.0]
-                      min_rtt_ms: [28.14, null]
-                      avg_rtt_ms: [31.62, null]
-                      max_rtt_ms: [47.90, null]
-                      jitter_ms: [2.45, null]
+              examples:
+                with_data:
+                  summary: 含正常探测点与 100% 丢包点
+                  value:
+                    machine_id: 0198c4a1-1111-7000-8000-000000000001
+                    range: 1h
+                    step_seconds: 60
+                    from_ts: 1797500880
+                    to_ts: 1797504480
+                    targets:
+                      - target_id: 0198c4a1-0000-7000-8000-000000000001
+                        name: 北京电信
+                        type: icmp
+                        sort_order: 1
+                        series:
+                          timestamps: [1797504420, 1797504480]
+                          sent_count: [60, 60]
+                          loss_count: [0, 60]
+                          loss_rate: [0.0, 100.0]
+                          min_rtt_ms: [28.14, null]
+                          avg_rtt_ms: [31.62, null]
+                          max_rtt_ms: [47.90, null]
+                          jitter_ms: [2.45, null]
+                empty_series:
+                  summary: 有生效目标但该时间范围内暂无探测数据(目标仍保留,series 各数组为空)
+                  value:
+                    machine_id: 0198c4a1-1111-7000-8000-000000000001
+                    range: 1h
+                    step_seconds: 60
+                    from_ts: 1797500880
+                    to_ts: 1797504480
+                    targets:
+                      - target_id: 0198c4a1-0000-7000-8000-000000000001
+                        name: 北京电信
+                        type: icmp
+                        sort_order: 1
+                        series:
+                          timestamps: []
+                          sent_count: []
+                          loss_count: []
+                          loss_rate: []
+                          min_rtt_ms: []
+                          avg_rtt_ms: []
+                          max_rtt_ms: []
+                          jitter_ms: []
+                      - target_id: 0198c4a1-0000-7000-8000-000000000002
+                        name: 北京联通
+                        type: icmp
+                        sort_order: 2
+                        series:
+                          timestamps: []
+                          sent_count: []
+                          loss_count: []
+                          loss_rate: []
+                          min_rtt_ms: []
+                          avg_rtt_ms: []
+                          max_rtt_ms: []
+                          jitter_ms: []
+                no_effective_targets:
+                  summary: 当前没有对该机器生效的 Ping 目标(例如目标全部停用或未勾选该机器)
+                  value:
+                    machine_id: 0198c4a1-1111-7000-8000-000000000001
+                    range: 1h
+                    step_seconds: 60
+                    from_ts: 1797500880
+                    to_ts: 1797504480
+                    targets: []
         '400':
           description: range 参数不合法
           content:
@@ -567,7 +617,7 @@ paths:
         '401':
           $ref: '#/components/responses/UnauthorizedError'
         '403':
-          $ref: '#/components/responses/OriginMismatchError'
+          $ref: '#/components/responses/AdminWriteForbiddenError'
 
   /api/v1/admin/machines:
     get:
@@ -700,13 +750,13 @@ paths:
         '401':
           $ref: '#/components/responses/UnauthorizedError'
         '403':
-          $ref: '#/components/responses/OriginMismatchError'
+          $ref: '#/components/responses/AdminWriteForbiddenError'
 
   /api/v1/admin/machine-order:
     put:
       tags: [AdminMachines]
       summary: 批量调整机器显示顺序(幂等,AC-9、AC-20)
-      description: 按传入的 `machine_ids` 数组下标依次将对应机器的 `sort_order` 设为 `1..N`,在单个事务内提交并实时同步到公开页面与管理后台(`AC-20`)。
+      description: 按传入的 `machine_ids` 数组下标依次将对应机器的 `sort_order` 设为互不相同的 `1..N`,在单个事务内提交后对 `sort_order` 发生变化的机器按新顺序推送 `machine_upserted`,实时同步到公开页面与管理后台(`AC-20`)。
       operationId: reorderMachines
       security:
         - adminSessionCookie: []
@@ -761,13 +811,13 @@ paths:
         '401':
           $ref: '#/components/responses/UnauthorizedError'
         '403':
-          $ref: '#/components/responses/OriginMismatchError'
+          $ref: '#/components/responses/AdminWriteForbiddenError'
 
   /api/v1/admin/machines/{machine_id}:
     get:
       tags: [AdminMachines]
       summary: 获取后台单台机器详情(含未公开机器,AC-21、AC-41)
-      description: 管理员可查看任意机器(包括 `is_public = false` 的未公开机器)详情与生效的 Ping 目标列表。
+      description: 管理员可查看任意机器(包括 `is_public = false` 的未公开机器)详情与当前对其**生效**(`deleting = 0`、`enabled = true` 且 `scope` 覆盖该机器,按 `sort_order ASC, created_at ASC, id ASC` 排序,不含已停用目标,与该机器 `GET .../ping` 返回的目标列表一一对应)的 Ping 目标列表。全部含已停用目标的配置列表由 `GET /api/v1/admin/ping-targets` 返回。
       operationId: getAdminMachine
       security:
         - adminSessionCookie: []
@@ -885,7 +935,7 @@ paths:
         '401':
           $ref: '#/components/responses/UnauthorizedError'
         '403':
-          $ref: '#/components/responses/OriginMismatchError'
+          $ref: '#/components/responses/AdminWriteForbiddenError'
         '404':
           $ref: '#/components/responses/MachineNotFoundError'
 
@@ -909,7 +959,7 @@ paths:
         '401':
           $ref: '#/components/responses/UnauthorizedError'
         '403':
-          $ref: '#/components/responses/OriginMismatchError'
+          $ref: '#/components/responses/AdminWriteForbiddenError'
         '404':
           $ref: '#/components/responses/MachineNotFoundError'
 
@@ -918,7 +968,12 @@ paths:
       tags: [AdminMachines]
       summary: 重新生成机器 key 并立即吊销旧连接(AC-9、AC-12、AC-13、AC-15)
       description: |
-        为同一 `machine_id` 生成全新 key 并更新 `key_hash`,保留该机器全部历史指标和 Ping 记录,在 1 秒内(远快于 `AC-13` 的 1 分钟要求)以 Close `4001` 主动断开使用旧 key 的 Agent 连接,并一次性返回新明文 `agent_key` 与 `install_command`。
+        为同一 `machine_id` 生成全新 key 并更新 `key_hash` 与 `key_rotated_at`,保留该机器全部历史指标和 Ping 记录及数据库中已持久化的 `last_seen_at`、`system_info`、`agent_version`、`ipv4`、`ipv6`,并按以下确定性顺序处理在线状态与实时推送:
+        1. 在 < 1 秒内(远快于 `AC-13` 的 1 分钟要求)以 Close `4001` 主动断开使用旧 key 的 Agent 连接,丢弃旧连接在途消息,并取消该机器未到期的 30 秒离线判定定时器;
+        2. **不等待 30 秒离线判定窗口,立即将该机器置为离线(`online = false`、`latest_metrics = null`)**,因此本次 HTTP `200` 响应中的 `machine.online` **立即为 `false`**;
+        3. **立即推送一次 `online = false` 的 `machine_upserted`** 到管理端 `/api/v1/admin/ws`(若 `is_public = true` 则同步推送到公开端 `/api/v1/public/ws`),确保在新 key 的 Agent 连接前,即使其他标签页改名或调整顺序,推出的 `machine_upserted` 也始终是 `online = false`;
+        4. 当使用新 key 的 Agent 建立 WebSocket 连接并发送首条合法 `hello` 后,服务端立即将其置为 `online = true` 并**总是立即推送一次 `online = true` 的 `machine_upserted`**(即使距旧连接断开不足 30 秒也必定推送);
+        5. 一次性返回新明文 `agent_key` 与 `install_command`。
       operationId: regenerateMachineKey
       security:
         - adminSessionCookie: []
@@ -927,7 +982,7 @@ paths:
         - $ref: '#/components/parameters/AdminOriginHeader'
       responses:
         '200':
-          description: 新 key 已生成并仅在本次响应显示一次
+          description: 新 key 已生成并仅在本次响应显示一次(machine.online 立即为 false,同时立即广播 online = false 的 machine_upserted)
           content:
             application/json:
               schema:
@@ -943,7 +998,13 @@ paths:
                   agent_version: v0.1.0
                   ipv4: 203.0.113.10
                   ipv6: 2001:db8::10
-                  system_info: null
+                  system_info:
+                    os_name: Debian GNU/Linux 12 (bookworm)
+                    kernel_version: 6.1.0-28-amd64
+                    arch: amd64
+                    cpu_model: AMD EPYC 7763 64-Core Processor
+                    cpu_cores: 4
+                    virt_type: kvm
                   latest_metrics: null
                   upgrade_command: curl -fsSL https://raw.githubusercontent.com/Nanako1900/NanakoMonitor/v0.1.0/scripts/install.sh | sh -s -- --version v0.1.0
                   created_at: '2026-12-17T09:00:00Z'
@@ -953,7 +1014,7 @@ paths:
         '401':
           $ref: '#/components/responses/UnauthorizedError'
         '403':
-          $ref: '#/components/responses/OriginMismatchError'
+          $ref: '#/components/responses/AdminWriteForbiddenError'
         '404':
           $ref: '#/components/responses/MachineNotFoundError'
 
@@ -1024,7 +1085,7 @@ paths:
     get:
       tags: [AdminMachines]
       summary: 管理员查看任意机器(含未公开机器)Ping 历史时序数据(AC-27、AC-37、AC-41)
-      description: 数据格式与公开端一致,但允许已登录管理员查询 `is_public = false` 的未公开机器。
+      description: 数据格式、生效目标过滤规则(`enabled = true` 且 `scope` 覆盖该机器,不含已停用目标)与历史为空时的返回形状均与公开端 `GET /api/v1/public/machines/{machine_id}/ping` 完全一致,但允许已登录管理员查询 `is_public = false` 的未公开机器。
       operationId: getAdminMachinePing
       security:
         - adminSessionCookie: []
@@ -1039,26 +1100,60 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PingHistoryResponse'
-              example:
-                machine_id: 0198c4a1-1111-7000-8000-000000000001
-                range: 1h
-                step_seconds: 60
-                from_ts: 1797500880
-                to_ts: 1797504480
-                targets:
-                  - target_id: 0198c4a1-0000-7000-8000-000000000001
-                    name: 北京电信
-                    type: icmp
-                    sort_order: 1
-                    series:
-                      timestamps: [1797504480]
-                      sent_count: [60]
-                      loss_count: [0]
-                      loss_rate: [0.0]
-                      min_rtt_ms: [28.14]
-                      avg_rtt_ms: [31.62]
-                      max_rtt_ms: [47.90]
-                      jitter_ms: [2.45]
+              examples:
+                with_data:
+                  summary: 含探测数据的返回示例
+                  value:
+                    machine_id: 0198c4a1-1111-7000-8000-000000000001
+                    range: 1h
+                    step_seconds: 60
+                    from_ts: 1797500880
+                    to_ts: 1797504480
+                    targets:
+                      - target_id: 0198c4a1-0000-7000-8000-000000000001
+                        name: 北京电信
+                        type: icmp
+                        sort_order: 1
+                        series:
+                          timestamps: [1797504480]
+                          sent_count: [60]
+                          loss_count: [0]
+                          loss_rate: [0.0]
+                          min_rtt_ms: [28.14]
+                          avg_rtt_ms: [31.62]
+                          max_rtt_ms: [47.90]
+                          jitter_ms: [2.45]
+                empty_series:
+                  summary: 有生效目标但该时间范围内暂无探测数据(目标仍保留,series 各数组为空)
+                  value:
+                    machine_id: 0198c4a1-1111-7000-8000-000000000001
+                    range: 1h
+                    step_seconds: 60
+                    from_ts: 1797500880
+                    to_ts: 1797504480
+                    targets:
+                      - target_id: 0198c4a1-0000-7000-8000-000000000001
+                        name: 北京电信
+                        type: icmp
+                        sort_order: 1
+                        series:
+                          timestamps: []
+                          sent_count: []
+                          loss_count: []
+                          loss_rate: []
+                          min_rtt_ms: []
+                          avg_rtt_ms: []
+                          max_rtt_ms: []
+                          jitter_ms: []
+                no_effective_targets:
+                  summary: 当前没有对该机器生效的 Ping 目标
+                  value:
+                    machine_id: 0198c4a1-1111-7000-8000-000000000001
+                    range: 1h
+                    step_seconds: 60
+                    from_ts: 1797500880
+                    to_ts: 1797504480
+                    targets: []
         '400':
           description: range 参数不合法
           content:
@@ -1118,7 +1213,7 @@ paths:
         - `type`:`icmp` 或 `tcp`。
         - `address`:合法 IPv4、IPv6 字面量(不含方括号与端口)或符合 RFC 1123 的域名(长度 1–253,不含协议头、斜杠或空白)。
         - `port`:当 `type = tcp` 时必填且在 `1..65535` 之间;当 `type = icmp` 时必须省略或为 `null`。
-        - `scope`:`all`(全部机器,含后续新增机器,`machine_ids` 置空)或 `selected`(指定机器,`machine_ids` 均为现存机器 ID)。
+        - `scope`:`all`(全部机器,含后续新增机器;`machine_ids` 省略或传空数组 `[]`,误传非空数组返回 `400 VALIDATION_ERROR`)或 `selected`(指定机器;**`machine_ids` 为空不合法**,必须至少包含 1 个现存 `deleting = 0` 且不重复的机器 ID,否则返回 `400 VALIDATION_ERROR` 且 `details.field = "machine_ids"`。若希望目标暂时不对任何机器生效,应使用 `enabled = false` 停用)。
         保存成功后服务端立即通过 Agent WebSocket `targets_sync` 下推最新配置(`AC-33`)。
       operationId: createPingTarget
       security:
@@ -1161,27 +1256,42 @@ paths:
                 created_at: '2026-12-17T10:55:00Z'
                 updated_at: '2026-12-17T10:55:00Z'
         '400':
-          description: 地址格式不合法或端口不在 1–65535 之间(AC-31)
+          description: 地址格式不合法、端口不在 1–65535 之间,或 scope = selected 时 machine_ids 为空/包含未知或重复机器 ID(AC-31、AC-32)
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-              example:
-                error:
-                  code: VALIDATION_ERROR
-                  message: TCP 目标端口必须在 1 到 65535 之间
-                  details:
-                    field: port
+              examples:
+                invalid_port:
+                  summary: TCP 端口超出合法范围
+                  value:
+                    error:
+                      code: VALIDATION_ERROR
+                      message: TCP 目标端口必须在 1 到 65535 之间
+                      details:
+                        field: port
+                empty_selected_machines:
+                  summary: scope = selected 但未选择任何机器
+                  value:
+                    error:
+                      code: VALIDATION_ERROR
+                      message: 指定机器范围至少需要选择一台机器
+                      details:
+                        field: machine_ids
         '401':
           $ref: '#/components/responses/UnauthorizedError'
         '403':
-          $ref: '#/components/responses/OriginMismatchError'
+          $ref: '#/components/responses/AdminWriteForbiddenError'
 
   /api/v1/admin/ping-targets/{target_id}:
     patch:
       tags: [AdminPingTargets]
       summary: 修改或启停 Ping 目标(含预置目标)并立即同步到在线机器(AC-9、AC-30、AC-31、AC-32、AC-33)
-      description: 预置三网目标与自建目标享有完全相同的编辑/停用权限(`AC-30`)。修改保存后服务端立即向变更前后作用范围并集内的全部在线 Agent 推送最新 `targets_sync`(`AC-33`)。
+      description: |
+        预置三网目标与自建目标享有完全相同的编辑/停用权限(`AC-30`)。
+        - 当请求将 `scope` 设为 `selected`(含从 `all` 切换为 `selected`),或在目标为 `selected` 时传入 `machine_ids`,合并后的 `machine_ids` **不能为空**,必须至少包含 1 个现存(`deleting = 0`)且不重复的机器 ID,否则返回 `400 VALIDATION_ERROR`(`details: {"field": "machine_ids"}`);当将 `scope` 切换为 `all` 时,`machine_ids` 应省略或传 `[]`,服务端自动清空已关联的机器列表并返回 `machine_ids: []`。
+        - 被动级联边界:若某 `scope = selected` 目标原先关联的机器后续被全部删除(外键级联清空),列表查询及未触碰 `scope`/`machine_ids` 的停用操作(`PATCH {"enabled": false}`)不受阻断,重新编辑范围或机器列表时仍须至少选 1 台或改为 `all`。
+        修改保存后服务端立即向变更前后作用范围并集内的全部在线 Agent 推送最新 `targets_sync`(`AC-33`)。
       operationId: updatePingTarget
       security:
         - adminSessionCookie: []
@@ -1216,7 +1326,7 @@ paths:
                 created_at: '2026-12-17T08:00:00Z'
                 updated_at: '2026-12-17T10:56:00Z'
         '400':
-          description: 修改后的组合不满足地址或端口约束(AC-31)
+          description: 修改后的组合不满足地址、端口或 scope = selected 非空 machine_ids 约束(AC-31、AC-32)
           content:
             application/json:
               schema:
@@ -1230,7 +1340,7 @@ paths:
         '401':
           $ref: '#/components/responses/UnauthorizedError'
         '403':
-          $ref: '#/components/responses/OriginMismatchError'
+          $ref: '#/components/responses/AdminWriteForbiddenError'
         '404':
           $ref: '#/components/responses/TargetNotFoundError'
 
@@ -1251,7 +1361,7 @@ paths:
         '401':
           $ref: '#/components/responses/UnauthorizedError'
         '403':
-          $ref: '#/components/responses/OriginMismatchError'
+          $ref: '#/components/responses/AdminWriteForbiddenError'
         '404':
           $ref: '#/components/responses/TargetNotFoundError'
 
@@ -1259,7 +1369,7 @@ paths:
     get:
       tags: [AdminMachines]
       summary: 管理后台实时状态 WebSocket 订阅升级端点(AC-1、AC-11、AC-21、AC-25)
-      description: 要求有效 `nanako_session` Cookie 且 `Origin == PUBLIC_URL`。HTTP `101` 升级后推送全部机器(含不公开机器及双栈 IP)的实时状态;当管理员点击退出(`AC-6`)、会话满 7 天过期(`AC-7`)或账号被移出 `ADMIN_SUBS`(`AC-5`)时,服务端主动以 Close `4401` 断开该连接。帧格式见 `docs/contracts/browser-ws-protocol.md`。
+      description: 要求有效 `nanako_session` Cookie、`sub ∈ ADMIN_SUBS` 且 `Origin == PUBLIC_URL`。HTTP `101` 升级后推送全部机器(含不公开机器及双栈 IP)的实时状态;当管理员点击退出(`AC-6`)、会话满 7 天过期(`AC-7`)或账号被移出 `ADMIN_SUBS`(`AC-5`)时,服务端主动以 Close `4401` 断开该连接。帧格式见 `docs/contracts/browser-ws-protocol.md`。
       operationId: upgradeAdminWebSocket
       security:
         - adminSessionCookie: []
@@ -1276,7 +1386,7 @@ paths:
         '401':
           $ref: '#/components/responses/UnauthorizedError'
         '403':
-          $ref: '#/components/responses/OriginMismatchError'
+          $ref: '#/components/responses/AdminWriteForbiddenError'
 
   /api/v1/agent/ws:
     get:
@@ -1370,7 +1480,7 @@ components:
       name: target_id
       in: query
       required: false
-      description: 可选过滤单个 Ping 目标 ID;省略时一次返回该机器全部生效目标的历史曲线
+      description: '可选在该机器当前生效目标(`enabled = true` 且 `scope` 覆盖该机器)中过滤单个 Ping 目标 ID;省略时一次返回该机器全部生效目标的历史曲线,传入未对该机器生效或不存在的 ID 时返回 `200` 且 `targets: []`'
       schema:
         type: string
         minLength: 1
@@ -1379,7 +1489,7 @@ components:
       name: Origin
       in: header
       required: true
-      description: 浏览器同源请求头;管理 API 写操作及管理端 WS 必须与 `PUBLIC_URL` 的 Origin 完全一致,否则返回 403(AC-9)
+      description: 浏览器同源请求头;管理 API 写操作及管理端 WS 在会话与白名单校验通过后检查,必须与 `PUBLIC_URL` 的 Origin 完全一致,否则返回 `403 ORIGIN_MISMATCH`(AC-9)
       schema:
         type: string
         example: https://monitor.example.com
@@ -1396,7 +1506,7 @@ components:
               code: UNAUTHORIZED
               message: 未登录或会话已失效
     ForbiddenAdminError:
-      description: 当前会话账号已被移出 ADMIN_SUBS 白名单(AC-5)
+      description: 当前会话账号已被移出 ADMIN_SUBS 白名单,或 ADMIN_SUBS 为空(AC-5、AC-8)
       content:
         application/json:
           schema:
@@ -1405,16 +1515,25 @@ components:
             error:
               code: FORBIDDEN
               message: 当前账号已不在管理员白名单中
-    OriginMismatchError:
-      description: Origin 请求头缺失或与 PUBLIC_URL 不一致,或账号已不在白名单中(AC-5、AC-9)
+    AdminWriteForbiddenError:
+      description: 管理写操作或管理端 WebSocket 被拒绝——按鉴权顺序,当前会话账号已不在 `ADMIN_SUBS` 白名单中(或白名单为空)时返回 `FORBIDDEN`(AC-5、AC-8);`Origin` 请求头缺失或与 `PUBLIC_URL` 不一致时返回 `ORIGIN_MISMATCH`(AC-9)
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
-          example:
-            error:
-              code: ORIGIN_MISMATCH
-              message: 请求 Origin 与 PUBLIC_URL 不一致
+          examples:
+            origin_mismatch:
+              summary: Origin 请求头缺失或与 PUBLIC_URL 不一致(AC-9)
+              value:
+                error:
+                  code: ORIGIN_MISMATCH
+                  message: 请求 Origin 与 PUBLIC_URL 不一致
+            forbidden:
+              summary: 会话账号已被移出 ADMIN_SUBS 白名单(AC-5、AC-8)
+              value:
+                error:
+                  code: FORBIDDEN
+                  message: 当前账号已不在管理员白名单中
     MachineNotFoundError:
       description: 指定机器不存在
       content:
@@ -1654,18 +1773,22 @@ components:
           type: integer
           format: int64
           minimum: 0
+          description: 整机磁盘读取速率,单位为字节/秒(bytes/s,非 bit/s)
         disk_write_bps:
           type: integer
           format: int64
           minimum: 0
+          description: 整机磁盘写入速率,单位为字节/秒(bytes/s,非 bit/s)
         net_rx_bps:
           type: integer
           format: int64
           minimum: 0
+          description: 整机网络下行(接收)速率,单位为字节/秒(bytes/s,非 bit/s)
         net_tx_bps:
           type: integer
           format: int64
           minimum: 0
+          description: 整机网络上行(发送)速率,单位为字节/秒(bytes/s,非 bit/s)
         net_rx_total_bytes:
           type: integer
           format: int64
@@ -1691,7 +1814,7 @@ components:
     PublicMachineSummary:
       type: object
       additionalProperties: false
-      description: 公开端机器视图(物理隔离,不含 ipv4、ipv6、hostname、agent_version、key;AC-39、AC-40)
+      description: 公开端机器视图(物理隔离,不含 ipv4、ipv6、hostname、agent_version、key 及 created_at;服务端全量列表与 snapshot 按 `sort_order ASC, created_at ASC, id ASC` 排序,客户端收到增量 `machine_upserted` 时按 `sort_order ASC` 稳定排序;AC-20、AC-39、AC-40)
       required:
         - id
         - name
@@ -1761,13 +1884,14 @@ components:
           $ref: '#/components/schemas/PublicMachineSummary'
         ping_targets:
           type: array
+          description: 当前对该机器生效(`deleting = 0`、`enabled = true` 且 `scope` 覆盖该机器,按 `sort_order ASC, created_at ASC, id ASC` 排序)的 Ping 目标列表;已停用或不在应用范围内的目标不返回
           items:
             $ref: '#/components/schemas/PublicPingTarget'
 
     MetricsColumnarSeries:
       type: object
       additionalProperties: false
-      description: 等长列式时序数组(所有数组长度严格等于 `timestamps` 长度,供前端 uPlot 直接绘制;AC-27)
+      description: 等长列式时序数组(所有数组长度严格等于 `timestamps` 长度,供前端 uPlot 直接绘制;所选时间范围内无数据时所有数组均为空数组 `[]`,绝不为 `null`;AC-27)
       required:
         - timestamps
         - cpu_pct
@@ -1855,31 +1979,37 @@ components:
             format: int64
         disk_read_bps:
           type: array
+          description: 整机磁盘读取速率序列,单位为字节/秒(bytes/s,非 bit/s);5m/1h 聚合精度下为桶内均值
           items:
             type: integer
             format: int64
         disk_write_bps:
           type: array
+          description: 整机磁盘写入速率序列,单位为字节/秒(bytes/s,非 bit/s);5m/1h 聚合精度下为桶内均值
           items:
             type: integer
             format: int64
         net_rx_bps:
           type: array
+          description: 整机网络下行(接收)速率序列,单位为字节/秒(bytes/s,非 bit/s);5m/1h 聚合精度下为桶内均值
           items:
             type: integer
             format: int64
         net_rx_max_bps:
           type: array
+          description: 整机网络下行峰值速率序列,单位为字节/秒(bytes/s,非 bit/s);5m/1h 为桶内峰值,30s 原始精度下与 `net_rx_bps` 相同
           items:
             type: integer
             format: int64
         net_tx_bps:
           type: array
+          description: 整机网络上行(发送)速率序列,单位为字节/秒(bytes/s,非 bit/s);5m/1h 聚合精度下为桶内均值
           items:
             type: integer
             format: int64
         net_tx_max_bps:
           type: array
+          description: 整机网络上行峰值速率序列,单位为字节/秒(bytes/s,非 bit/s);5m/1h 为桶内峰值,30s 原始精度下与 `net_tx_bps` 相同
           items:
             type: integer
             format: int64
@@ -1920,7 +2050,7 @@ components:
     PingColumnarSeries:
       type: object
       additionalProperties: false
-      description: 单个目标的等长列式 Ping 数据;100% 丢包时 `loss_rate = 100.0`,四个 `*_ms` 对应位置为 `null`(AC-34、AC-36、AC-37)
+      description: 单个目标的等长列式 Ping 数据;该目标在所选时间范围内尚无探测记录时 8 个数组均为空数组 `[]`(绝不为 `null`);100% 丢包时 `loss_rate = 100.0`,四个 `*_ms` 对应位置为 `null`(AC-34、AC-36、AC-37)
       required:
         - timestamps
         - sent_count
@@ -2013,6 +2143,7 @@ components:
           format: int64
         targets:
           type: array
+          description: 当前对该机器生效(`deleting = 0`、`enabled = true` 且 `scope` 覆盖该机器,按 `sort_order ASC, created_at ASC, id ASC` 排序,不含已停用目标)的目标历史列表。若某生效目标在 `[from_ts, to_ts]` 内无探测数据,该目标仍保留在 `targets` 中且 `series` 各数组均为 `[]`;仅当没有任何生效目标(或 `target_id` 未命中任何生效目标)时 `targets` 为 `[]`。
           items:
             $ref: '#/components/schemas/TargetPingHistory'
 
@@ -2129,6 +2260,7 @@ components:
           $ref: '#/components/schemas/AdminMachine'
         ping_targets:
           type: array
+          description: 当前对该机器生效(`deleting = 0`、`enabled = true` 且 `scope` 覆盖该机器,按 `sort_order ASC, created_at ASC, id ASC` 排序,不含已停用目标)的 Ping 目标完整配置列表,与 `GET .../ping` 返回的目标集合一致
           items:
             $ref: '#/components/schemas/AdminPingTarget'
 
@@ -2231,7 +2363,7 @@ components:
           $ref: '#/components/schemas/TargetScope'
         machine_ids:
           type: array
-          description: 当 `scope = selected` 时为勾选的机器 ID 列表;当 `scope = all` 时为空数组 `[]`
+          description: 当 `scope = selected` 时为已勾选的现存机器 ID 列表(新建与编辑时至少 1 台;仅当原勾选机器后续被全部删除而级联清空时可能为 `[]`);当 `scope = all` 时固定为空数组 `[]`
           items:
             type: string
         sort_order:
@@ -2281,6 +2413,7 @@ components:
         machine_ids:
           type: array
           default: []
+          description: 当 `scope = selected` 时必填且至少包含 1 个现存不重复的机器 ID(为空数组时返回 `400 VALIDATION_ERROR`);当 `scope = all` 时省略或传 `[]`
           items:
             type: string
         sort_order:
@@ -2312,6 +2445,7 @@ components:
           $ref: '#/components/schemas/TargetScope'
         machine_ids:
           type: array
+          description: 当目标 `scope` 为或改为 `selected` 时,传入的 `machine_ids` 必须至少包含 1 个现存不重复的机器 ID(为空数组时返回 `400 VALIDATION_ERROR`);将 `scope` 改为 `all` 时省略或传 `[]`
           items:
             type: string
         sort_order:

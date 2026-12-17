@@ -29,8 +29,8 @@
    - `metrics_30s` 以 `(machine_id, bucket_ts)` 为主键,`ping_1m` 以 `(machine_id, target_id, bucket_ts)` 为主键(`bucket_ts` 统一对齐到 30 秒或 60 秒整数倍 Unix 秒)。
    - 面板写入时使用事务 + `INSERT ... ON CONFLICT DO NOTHING`,并在接收补传后触发受影响时间窗口的 `5m`/`1h` 聚合重算,保证网络抖动导致的重复投递完全幂等。
 5. **连接生命周期与即时吊销**:
-   - 面板维护 `machine_id -> active_conn` 映射;当管理员重新生成 key(`AC-13`)或删除机器(`AC-14`)时,面板立即主动关闭对应 WebSocket 连接(Close Code `4001`/`4002`),耗时 < 1 秒。
-   - 面板对每条连接设置 15 秒读超时(配合 2 秒 `realtime` 帧与 10 秒 WebSocket Ping/Pong);连接断开后记录最后活跃时间 `last_seen_at`,满 30 秒未恢复则广播离线状态(`AC-25`)。
+   - 面板维护 `machine_id -> active_conn` 映射;当管理员重新生成 key(`AC-13`)或删除机器(`AC-14`)时,面板立即主动关闭对应 WebSocket 连接(Close Code `4001`/`4002`),耗时 < 1 秒。其中重新生成 key(`4001`)不走 30 秒离线宽限期,而是立即将该机器内存态置为 `online = false`、`latest_metrics = null` 并立即向浏览器端广播一次 `online = false` 的 `machine_upserted`;每当新建立的 Agent 连接完成首条 `hello` 校验时,面板立即将其置为 `online = true` 并总是广播一次 `online = true` 的 `machine_upserted`(即使距上次断开不足 30 秒也必定广播)。
+   - 面板对每条连接设置 15 秒读超时(配合 2 秒 `realtime` 帧与 10 秒 WebSocket Ping/Pong);非吊销类连接断开后记录最后活跃时间 `last_seen_at`,满 30 秒未恢复则广播离线状态(`AC-25`)。
 
 ## 备选方案
 
