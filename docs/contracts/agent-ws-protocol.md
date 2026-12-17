@@ -100,9 +100,9 @@ WebSocket 建连后 Agent **第一条**必须发送 `hello`;运行期间若内�
   3. **反向代理来源 IP 可信解析(`TRUSTED_PROXIES`)**:仅当底层 TCP `RemoteAddr` 落在环境变量 `TRUSTED_PROXIES` 配置的可信代理网段内(默认覆盖本地与容器网络 `127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`)时,面板才从右向左逆序遍历 `X-Forwarded-For` 取**第一个不属于 `TRUSTED_PROXIES` 的地址**(若无 `X-Forwarded-For` 则回退 `X-Real-IP` / `RemoteAddr`),防止客户端伪造最左侧转发头;若直连 `RemoteAddr` 不在可信代理网段内,一律忽略所有转发头直接使用 `RemoteAddr`。
   4. **隐私隔离**:`ipv4` 与 `ipv6` **仅在管理后台可见,绝不进入任何公开 API 或公开 WebSocket(`AC-40`)**。
 - **严禁上报主机名 `hostname`**(`AC-40`)。
-- **服务端入站字符串长度与字符集校验**(防脏数据与公开页展示污染):
-  - 所有字符串必须为合法 UTF-8,且**禁止包含任何 ASCII 控制字符(`0x00–0x1F`、`0x7F`)或 Unicode 双向控制字符(BiDi override)**;违反约束的帧直接丢弃并记录脱敏警告日志。
-  - 长度与格式上限:`agent_version` 1–64 字符(仅限 `[A-Za-z0-9._+-]`);`os_name` 1–128 字符;`kernel_version` 1–128 字符;`cpu_model` 1–128 字符;`virt_type` 1–32 字符(仅限 `[A-Za-z0-9._-]`)。
+- **入站字符串双端清洗与截断(绝不因展示字段丢弃整帧)**:
+  - **Agent 端与服务端使用同一套确定性清洗/截断规则**:先将非法 UTF-8 字节替换为 `U+FFFD` 并剔除所有 ASCII 控制字符(`0x00–0x1F`、`0x7F`)与 Unicode 双向/格式控制字符(BiDi override);对受字符白名单约束的字段(`agent_version` 仅保留 `[A-Za-z0-9._+-]`,`virt_type` 仅保留 `[A-Za-z0-9._-]`)剔除白名单外字符;清洗后若为空串则回退为 `"unknown"`;最后按 **UTF-8 字符(rune)边界**截断至长度上限:`agent_version` ≤ 64、`os_name` ≤ 128、`kernel_version` ≤ 128、`cpu_model` ≤ 128、`virt_type` ≤ 32。
+  - Agent 在上报前先执行一次清洗截断;服务端收到 `hello` 时再做幂等兜底清洗截断并**照常接收该帧、回复 `welcome` 及下发目标**(若服务端发生了兜底截断/清洗,仅记限流调试日志,绝不丢弃 `hello` 帧)。
 
 ### 3.2 `realtime` — 2 秒实时指标快照(`AC-22`、`AC-23`、`AC-24`)
 每 **2 秒**发送一次。面板仅在内存中更新最新快照并向已订阅的浏览器 WebSocket 推送,**不写入 SQLite,断线期间也不缓冲补传**。
@@ -131,6 +131,7 @@ WebSocket 建连后 Agent **第一条**必须发送 `hello`;运行期间若内�
         "total_bytes": 42949672960
       }
     ],
+    "disks_truncated": false,
     "disk_read_bps": 40960,
     "disk_write_bps": 163840,
     "net_rx_bps": 1250000,
@@ -152,8 +153,10 @@ WebSocket 建连后 Agent **第一条**必须发送 `hello`;运行期间若内�
 - **磁盘挂载点 `disks` 与汇总 `disk_used_bytes` / `disk_total_bytes`**:
   - 读取 `/proc/mounts`,排除虚拟与只读镜像文件系统:`tmpfs`、`devtmpfs`、`overlay`、`squashfs`、`proc`、`sysfs`、`cgroup`、`cgroup2`、`devpts`、`nsfs`、`autofs`、`efivarfs`、`tracefs`、`securityfs`、`pstore`、`bpf`、`ramfs`、`iso9660`、`udf`、`fuse.portal`。
   - 对每个真实挂载点调用 `statfs`:`total_bytes = f_blocks * f_frsize`,`used_bytes = (f_blocks - f_bfree) * f_frsize`(与 GNU `df -B1` 的 `Size` 和 `Used` 列口径一致,误差 < 1%,满足 `AC-24`)。
-  - 按底层块设备号 `st_dev` 去重后求和得到顶层 `disk_used_bytes` 与 `disk_total_bytes`(防止 bind mount 重复计入总容量)。
-  - **服务端挂载点字段校验**:`disks` 数组单机最多接受 **64 个**挂载点;`mountpoint` 必须以 `/` 开头、长度 1–256 字符且不含任何控制字符或 Unicode BiDi 字符;`fs_type` 长度 1–32 字符且仅限 `[A-Za-z0-9._-]`。超出约束的异常帧由服务端拒绝。
+  - 按底层块设备号 `st_dev` 去重后对**全部真实块设备**求和得到顶层 `disk_used_bytes` 与 `disk_total_bytes`(该汇总必须在 `disks` 列表截断至 64 项**之前**完成,确保即使挂载点超过 64 个,整机总容量与已用量仍与 `df -B1` 一致,`AC-24`)。
+  - **挂载点清洗与超 64 项确定性截断(绝不丢弃 `realtime` 帧)**:
+    1. **字段清洗截断(Agent 与服务端同规)**:`mountpoint` 剔除控制字符与 Unicode BiDi 字符、确保以 `/` 开头(为空或不以 `/` 开头时补 `/` 或回退为 `"/unknown"`),按 UTF-8 字符边界截断至 256 字符;`fs_type` 仅保留 `[A-Za-z0-9._-]`(为空回退 `"unknown"`),截断至 32 字符。
+    2. **超过 64 个挂载点时的确定性取舍规则**:当真实挂载点数量 `> 64`(如多 dataset 的 ZFS / Proxmox 宿主机)时,按固定优先级排序——**根挂载点 `"/"` 始终排第 1(若存在),其余按 `total_bytes DESC` → `used_bytes DESC` → `mountpoint ASC`(字典序)稳定排序,保留前 64 项**,并将布尔字段 `disks_truncated` 设为 `true`(未超限时为 `false`)。服务端入站时执行相同兜底排序截断,并置 `disks_truncated = payload.disks_truncated || (原始项数 > 64)`,照常接收并广播该帧。
 - **网络速率与累计流量**:读取 `/proc/net/dev`,**严格排除** `lo`、`docker*`、`veth*`、`br-*`、`virbr*` 网卡(`AC-24`),其余网卡求和计算开机累计字节数与相邻采样窗口字节差速率。
 
 ### 3.3 `metrics_batch` — 30 秒时序指标点上报与补传(`AC-26`、`AC-27`)

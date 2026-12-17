@@ -136,5 +136,5 @@ WantedBy=multi-user.target
 | `DATA_DIR` | 否 | `/data` | SQLite 主库与 `backups/` 所在目录(`AC-48`)。 |
 | `AGENT_RELEASE_VERSION` | 否 | 编译注入的 `VERSION` | 生成安装命令与卸载命令时使用的 Release 标签(如 `v0.1.0`)。 |
 | `TRUSTED_PROXIES` | 否 | `127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | 信任的反向代理(如同机/容器网络内 Coolify Traefik)CIDR 列表,逗号分隔;设为 `none` 时不信任任何转发头。详见 `agent-ws-protocol.md` §3.1。 |
-| `NANAKO_OAUTH_BASE_URL` | 否 | `https://api.nanako.org` | OAuth 服务根地址。**若设置为非官方地址(`https://api.nanako.org` 或 `https://www.nanako.org` 以外),面板默认拒绝启动(`exit 1`)**,除非同时显式设置 `NANAKO_TEST_MODE=true`。 |
+| `NANAKO_OAUTH_BASE_URL` | 否 | `https://api.nanako.org` | OAuth 服务根地址。服务端仅裁剪末尾单个可选 `/` 后做**完整字符串精确全等比较**(严禁用前缀匹配),若不严格等于 `https://api.nanako.org` 或 `https://www.nanako.org`,**面板默认拒绝启动(`exit 1`)**,除非同时显式设置 `NANAKO_TEST_MODE=true`。 |
 | `NANAKO_TEST_MODE` | 否 | `false` | **严禁在生产开启**。仅在本地/CI 端到端测试中显式设为 `true` 时,才允许使用非官方 `NANAKO_OAUTH_BASE_URL`,启动时持续输出 `WARN` 提示。 |

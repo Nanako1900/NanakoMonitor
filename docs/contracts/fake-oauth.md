@@ -11,9 +11,12 @@
 1. **编译期物理隔离(`//go:build testoauth`)**:
    - 假 OAuth 服务包(`internal/testutil/fakeoauth`)及供前端/QA Playwright 端到端测试使用的独立进程入口(`cmd/fakeoauth`)**全部添加 Go 构建标签 `//go:build testoauth`**。
    - 生产镜像构建(`Dockerfile` 中的 `go build`)不带 `testoauth` 标签,**生产 `nanako-server` 二进制内绝不包含假 OAuth 服务代码,也不提供任何启动假 OAuth 的子命令**。
+   - **CI 强制标签与防静默跳过硬约束(`AC-51`)**:
+     - `AC-51` 的 GitHub Actions 后端测试命令**必须显式携带 `-tags testoauth`**(即 `go test -tags testoauth ./...`),本地全量测试脚本同样默认带上该标签。
+     - `AC-1` 至 `AC-9`(及 `AC-46`)所在的认证集成测试包中,**必须包含一个带反向构建标签 `//go:build !testoauth` 的守卫测试文件**(例如 `TestOAuthAcceptanceRequiresTestOAuthBuildTag` 直接调用 `t.Fatal("AC-1..AC-9 测试必须携带 -tags testoauth 运行,禁止静默跳过")`):一旦有人或 CI 漏传 `-tags testoauth` 执行 `go test ./...`,测试立即显式失败而非静默跳过,同时由于是 `*_test.go` 文件,生产 `go build` 仍不会将其编入正式二进制。
    - 在 `go test -tags testoauth ./...` 中可通过 `httptest.NewServer` 一行启动内存实例;端到端测试通过 `go run -tags testoauth ./cmd/fakeoauth --addr 127.0.0.1:18080` 独立启动。
 2. **面板运行期防误配门禁**:
-   - 面板默认固定连接 `https://api.nanako.org`。当 `NANAKO_OAUTH_BASE_URL` 被设置为官方地址(`https://api.nanako.org` 或 `https://www.nanako.org`)以外的任何地址时,**面板进程默认直接报错拒绝启动(`exit 1`)**,除非同时显式注入环境变量 `NANAKO_TEST_MODE=true`(启动时持续输出测试模式 `WARN` 日志)。
+   - 面板默认固定连接 `https://api.nanako.org`。判断官方地址时仅裁剪末尾单个可选 `/` 后做**完整字符串精确全等比较**(严禁使用前缀匹配),当 `NANAKO_OAUTH_BASE_URL` 不严格等于 `https://api.nanako.org` 或 `https://www.nanako.org` 时,**面板进程默认直接报错拒绝启动(`exit 1`)**,除非同时显式注入环境变量 `NANAKO_TEST_MODE=true`(启动时持续输出测试模式 `WARN` 日志)。
    - 测试环境下向面板注入:
      - `NANAKO_TEST_MODE=true`
      - `NANAKO_OAUTH_BASE_URL=http://127.0.0.1:<port>`

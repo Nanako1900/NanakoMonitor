@@ -266,6 +266,7 @@ paths:
                           fs_type: ext4
                           used_bytes: 12884901888
                           total_bytes: 42949672960
+                      disks_truncated: false
                       disk_read_bps: 40960
                       disk_write_bps: 163840
                       net_rx_bps: 1250000
@@ -334,6 +335,7 @@ paths:
                         fs_type: ext4
                         used_bytes: 12884901888
                         total_bytes: 42949672960
+                    disks_truncated: false
                     disk_read_bps: 40960
                     disk_write_bps: 163840
                     net_rx_bps: 1250000
@@ -619,6 +621,7 @@ paths:
                           fs_type: ext4
                           used_bytes: 12884901888
                           total_bytes: 42949672960
+                      disks_truncated: false
                       disk_read_bps: 40960
                       disk_write_bps: 163840
                       net_rx_bps: 1250000
@@ -1511,13 +1514,13 @@ components:
           type: string
           minLength: 1
           maxLength: 128
-          description: 发行版及版本(服务端强制校验不含控制字符与 Unicode BiDi 字符)
+          description: 发行版及版本(Agent 与服务端均剔除控制字符/Unicode BiDi 字符并按 UTF-8 字符边界截断至 128 字符,空串回退为 unknown,不丢弃整帧)
           example: Debian GNU/Linux 12 (bookworm)
         kernel_version:
           type: string
           minLength: 1
           maxLength: 128
-          description: 内核版本(服务端强制校验不含控制字符与 Unicode BiDi 字符)
+          description: 内核版本(Agent 与服务端均剔除控制字符/Unicode BiDi 字符并按 UTF-8 字符边界截断至 128 字符,空串回退为 unknown,不丢弃整帧)
           example: 6.1.0-28-amd64
         arch:
           type: string
@@ -1526,7 +1529,7 @@ components:
           type: string
           minLength: 1
           maxLength: 128
-          description: CPU 型号(服务端强制校验不含控制字符与 Unicode BiDi 字符)
+          description: CPU 型号(Agent 与服务端均剔除控制字符/Unicode BiDi 字符并按 UTF-8 字符边界截断至 128 字符,空串回退为 unknown,不丢弃整帧)
           example: AMD EPYC 7763 64-Core Processor
         cpu_cores:
           type: integer
@@ -1537,7 +1540,7 @@ components:
           minLength: 1
           maxLength: 32
           pattern: '^[A-Za-z0-9._-]+$'
-          description: 虚拟化类型(如 kvm、lxc、vmware、xen、microsoft、dedicated、unknown)
+          description: 虚拟化类型(如 kvm、lxc、vmware、xen、microsoft、dedicated、unknown;双端剔除非白名单字符并截断至 32 字符,空串回退为 unknown,不丢弃整帧)
           example: kvm
 
     DiskMountUsage:
@@ -1550,13 +1553,14 @@ components:
           type: string
           minLength: 1
           maxLength: 256
-          description: 挂载点绝对路径(必须以 `/` 开头,服务端强制校验不含控制字符与 Unicode BiDi 字符)
+          description: 挂载点绝对路径(以 `/` 开头,双端剔除控制字符/Unicode BiDi 字符并按 UTF-8 字符边界截断至 256 字符,不丢弃整帧)
           example: /
         fs_type:
           type: string
           minLength: 1
           maxLength: 32
           pattern: '^[A-Za-z0-9._-]+$'
+          description: 文件系统类型(双端剔除非白名单字符并截断至 32 字符,空串回退为 unknown,不丢弃整帧)
           example: ext4
         used_bytes:
           type: integer
@@ -1584,6 +1588,7 @@ components:
         - disk_used_bytes
         - disk_total_bytes
         - disks
+        - disks_truncated
         - disk_read_bps
         - disk_write_bps
         - net_rx_bps
@@ -1639,8 +1644,12 @@ components:
         disks:
           type: array
           maxItems: 64
+          description: 真实挂载点明细列表(上限 64 项;超过 64 项时固定保留 `/` 并按 `total_bytes DESC, used_bytes DESC, mountpoint ASC` 取前 64 项,同时将 `disks_truncated` 置为 `true`;顶层 `disk_used_bytes`/`disk_total_bytes` 仍按截断前全部真实块设备统计)
           items:
             $ref: '#/components/schemas/DiskMountUsage'
+        disks_truncated:
+          type: boolean
+          description: 真实挂载点总数超过 64 项导致 `disks` 列表发生截断时为 `true`,未发生截断时为 `false`
         disk_read_bps:
           type: integer
           format: int64
@@ -2070,6 +2079,7 @@ components:
           maxLength: 64
           pattern: '^[A-Za-z0-9._+-]+$'
           nullable: true
+          description: Agent 版本号(双端剔除非白名单字符并截断至 64 字符,空串回退为 unknown,不丢弃整帧)
         ipv4:
           type: string
           nullable: true

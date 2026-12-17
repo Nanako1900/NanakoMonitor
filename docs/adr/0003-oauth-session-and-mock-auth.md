@@ -28,7 +28,7 @@
    - 对 `/api/v1/admin/*` 的 `POST`、`PUT`、`PATCH`、`DELETE` 请求,中间件解析请求头 `Origin`(必须存在且归一化后的 `scheme://host[:port]` 与 `PUBLIC_URL` 的 Origin 完全相等),不一致或缺失一律返回 `403 ORIGIN_MISMATCH`(`AC-9`)。
 4. **编译期与运行期双重隔离的本地假 OAuth 服务**:
    - **编译期隔离**:假 OAuth 服务实现(`internal/testutil/fakeoauth` 及端到端测试独立二进制 `cmd/fakeoauth`)全部置于 Go 构建标签 `//go:build testoauth` 下,**生产构建的 `nanako-server` 镜像中绝不编译任何假 OAuth 代码或子命令**。
-   - **运行期门禁**:`NANAKO_OAUTH_BASE_URL` 未设置时固定为 `https://api.nanako.org`;若被设为官方地址(`https://api.nanako.org` 或 `https://www.nanako.org`)以外的任何值,面板启动时**默认直接输出致命错误并退出(`exit 1`)**,仅当同时显式设置 `NANAKO_TEST_MODE=true` 时才允许启动并持续打印测试模式 `WARN` 日志,杜绝生产环境误配接入假登录服务。
+   - **运行期门禁**:`NANAKO_OAUTH_BASE_URL` 未设置时固定为 `https://api.nanako.org`。判断是否为官方地址时,仅允许裁剪末尾单个可选 `/`,随后**对规范化后的完整字符串做精确全等比较**(`normalized == "https://api.nanako.org" || normalized == "https://www.nanako.org"`),**严禁使用前缀匹配(`HasPrefix`)**(防止 `https://api.nanako.org.evil.com` 绕过);若不等于上述两个官方地址之一,面板启动时**默认直接输出致命错误并退出(`exit 1`)**,仅当同时显式设置 `NANAKO_TEST_MODE=true` 时才允许启动并持续打印测试模式 `WARN` 日志,杜绝生产环境误配接入假登录服务。
    - 假 OAuth 服务完整校验表单编码、`client_secret_post`、大写 `S256`、精确 `scope=profile`、返回 44 字符带 `=` 尾缀的模拟令牌、支持 UUID 与纯数字两种 `sub` 及错误注入,使 `AC-1` 至 `AC-9` 与 `AC-46` 全部可在 CI 中无外部依赖自动验收。
 
 ## 备选方案

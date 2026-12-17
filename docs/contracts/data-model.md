@@ -301,7 +301,9 @@ CREATE TABLE IF NOT EXISTS ping_1h (
      - `rollup_1h_last_bucket_ts`:最近一次已完成聚合的 `1h` 桶起始时间戳。
    - **启动自动追平**:面板每次启动(含 Coolify 重新部署耗时数十分钟后恢复)时读取上述水位(首次建库尚无水位时,取原始表 `MIN(bucket_ts)` 对齐桶或当前已闭合前一桶作为起点),按桶顺序逐批追平 `(last_bucket_ts + step) .. 当前最新已闭合桶`,并在每个桶聚合事务内同步推进 `system_meta` 水位,确保重启窗口内的 `5m`/`1h` 桶绝不漏算。
    - **常态调度**:定时任务每 5 分钟(偏移 +15 秒)从 `rollup_5m_last_bucket_ts` 推进至最新已闭合 `5m` 桶;每整点(+30 秒)从 `rollup_1h_last_bucket_ts` 推进至最新已闭合 `1h` 桶。
-   - **断线补传重算**:当收到 Agent 补传批次且最小 `bucket_ts <= rollup_5m_last_bucket_ts` 时,将该机器涉及的 `[min_ts, max_ts]` 对齐窗口压入去重队列,在 10 秒内以 `INSERT ... ON CONFLICT DO UPDATE` 重算受影响的 `5m` 与 `1h` 桶。
+   - **断线补传重算**:收到 Agent 补传批次(设批次最小、最大时间戳分别为 `min_ts`、`max_ts`)时,先对齐到对应桶起点再与水位比较:
+     - `5m` 桶:记 `min_bucket_5m = floor(min_ts / 300) * 300`、`max_bucket_5m = floor(max_ts / 300) * 300`;当 `min_bucket_5m <= rollup_5m_last_bucket_ts` 时,将该机器 `[min_bucket_5m, min(max_bucket_5m, rollup_5m_last_bucket_ts)]` 范围内的全部 `5m` 桶加入去重重算队列。
+     - `1h` 桶:记 `min_bucket_1h = floor(min_ts / 3600) * 3600`、`max_bucket_1h = floor(max_ts / 3600) * 3600`;当 `min_bucket_1h <= rollup_1h_last_bucket_ts` 时,在受影响的 `5m` 桶更新后一并重算 `[min_bucket_1h, min(max_bucket_1h, rollup_1h_last_bucket_ts)]` 范围内的全部 `1h` 桶(均在 10 秒内以 `INSERT ... ON CONFLICT DO UPDATE` 幂等完成)。
 
 ### 3.3 保留期与自动清理(`AC-28`、`AC-14`、`AC-38`)
 

@@ -80,6 +80,7 @@
                 "total_bytes": 42949672960
               }
             ],
+            "disks_truncated": false,
             "disk_read_bps": 40960,
             "disk_write_bps": 163840,
             "net_rx_bps": 1250000,
@@ -129,6 +130,7 @@
           "total_bytes": 42949672960
         }
       ],
+      "disks_truncated": false,
       "disk_read_bps": 0,
       "disk_write_bps": 81920,
       "net_rx_bps": 980000,
