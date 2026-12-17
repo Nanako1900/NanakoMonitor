@@ -26,23 +26,25 @@
 
 ## 1. 设计变量(提议)
 
-仓库还没有前端工程和设计变量。下面是最小的一组,随本规格一起审查;确认后由实现 PR 写成 CSS 自定义属性,本文其余部分只引用名字。图表颜色由 uPlot 通过 `getComputedStyle` 读取同名变量。
+仓库还没有前端工程和设计变量。下面是最小的一组,随本规格一起审查;确认后由实现 PR 写成 CSS 自定义属性,本文其余部分只引用名字。图表颜色由 uPlot 通过 `getComputedStyle` 读取同名变量,所以图表用到的变量(`--chart-*`、`--loss-*`)都写字面值,不引用其他变量。
+
+**文字颜色规则**:文字只用 `--color-text`、`--color-text-muted`、`--color-primary`、`--color-danger` 四种,对比度写在下表(按 WCAG 公式计算,依次为对白色 `#ffffff` / 对 `--color-bg`),都不低于 4.5:1。`--color-online`、`--color-offline`、`--color-pending`、`--color-warning` 是**状态色,只用于圆点、占用条和边框,不用作文字颜色**。
 
 | 变量 | 提议值 | 用途 |
 |---|---|---|
 | `--color-bg` | `#f6f7f9` | 页面背景 |
 | `--color-surface` | `#ffffff` | 卡片、表格、对话框 |
 | `--color-border` | `#e3e6ea` | 边框、分隔线 |
-| `--color-text` | `#1f2328` | 正文 |
-| `--color-text-muted` | `#656d76` | 次要文字、标签 |
-| `--color-primary` | `#2563eb` | 主按钮、链接、占用条正常段 |
-| `--color-online` | `#16a34a` | 在线 |
-| `--color-offline` | `#dc2626` | 离线 |
-| `--color-pending` | `#9ca3af` | 等待连接(从未上线) |
-| `--color-warning` | `#d97706` | 占用 ≥ 80% |
-| `--color-danger` | `#dc2626` | 占用 ≥ 90%、危险按钮、表单错误 |
+| `--color-text` | `#1f2328` | 正文(15.8:1 / 14.7:1) |
+| `--color-text-muted` | `#656d76` | 次要文字、标签(5.25:1 / 4.89:1) |
+| `--color-primary` | `#2563eb` | 主按钮、链接、占用条正常段(5.17:1 / 4.82:1;主按钮上的白字 5.17:1) |
+| `--color-online` | `#16a34a` | 在线(状态色,不用作文字) |
+| `--color-offline` | `#dc2626` | 离线(状态色,不用作文字) |
+| `--color-pending` | `#9ca3af` | 等待连接(从未上线)(状态色,不用作文字) |
+| `--color-warning` | `#d97706` | 占用 ≥ 80%、警示条边框(状态色,不用作文字) |
+| `--color-danger` | `#dc2626` | 占用 ≥ 90%、危险按钮、表单错误文字(4.83:1 / 4.51:1;危险按钮上的白字 4.83:1) |
 | `--chart-1` … `--chart-4` | `#2563eb` `#16a34a` `#d97706` `#9333ea` | 图表序列,按序取用 |
-| `--loss-1` … `--loss-5` | `--color-danger` 透明度 0.12 / 0.25 / 0.40 / 0.60 / 0.85 | 丢包着色,见 [§6.3](#63-ping-图) |
+| `--loss-1` … `--loss-5` | `rgba(220, 38, 38, 0.12)` / `rgba(220, 38, 38, 0.25)` / `rgba(220, 38, 38, 0.40)` / `rgba(220, 38, 38, 0.60)` / `rgba(220, 38, 38, 0.85)` | 丢包着色,见 [§6.3](#63-ping-图) |
 | `--space-1` `--space-2` `--space-3` `--space-4` `--space-6` `--space-8` | 4 / 8 / 12 / 16 / 24 / 32 px | 间距 |
 | `--radius` | 8px | 圆角 |
 | `--text-xs` `--text-sm` `--text-md` `--text-lg` `--text-xl` | 12 / 14 / 16 / 20 / 24 px | 字号 |
@@ -100,13 +102,13 @@ flowchart TD
 
 ### 3.1 在线状态徽标 `StatusBadge`
 
-| 条件 | 文案 | 颜色 |
+| 条件 | 文案 | 圆点颜色 |
 |---|---|---|
 | `online = true` | 在线 | `--color-online` |
 | `online = false` 且 `last_seen_at` 非空 | 离线 | `--color-offline` |
 | `online = false` 且 `last_seen_at = null` | 等待连接 | `--color-pending` |
 
-圆点 + 文字,不只靠颜色区分。离线时在徽标旁显示"最后在线 {相对时间}"(AC-25)。
+圆点 + 文字,不只靠颜色区分。状态色只用于圆点,文字用 `--color-text`([§1](#1-设计变量提议) 文字颜色规则)。离线时在徽标旁显示"最后在线 {相对时间}"(AC-25)。
 
 ### 3.2 占用条 `UsageBar`
 
@@ -152,7 +154,9 @@ flowchart TD
 - `snapshot`:用 `data.machines` 整体替换本地机器表。`realtime`:按 `machine_id` 更新 `online`、`last_seen_at`、`latest_metrics`。`machine_upserted`:按 `data.machine.id` 新增或整体替换,并按 `sort_order` 重新排序。`machine_removed`:按 `machine_id` 移除。
 - 非 `4401` 的断开按 `1s → 2s → 5s` 退避重连,之后保持每 5 秒一次;重连后的 `snapshot` 对齐状态。
 - 断开超过 3 秒时,页面顶部显示横条"实时连接已断开,正在重连…"(`role="status"`);重连成功后横条消失,不弹提示。
-- 后台:收到 Close `4401` 不重连,按 `UNAUTHORIZED` 处理。握手失败时浏览器拿不到 HTTP 状态码,所以连接在打开前失败时先调一次 `GET /api/v1/admin/session`:返回 401 / 403 按 [§3.6](#36-错误处理) 处理,否则按普通断开退避重连。
+- 后台:收到 Close `4401` 不重连,按 `UNAUTHORIZED` 处理("退出中"除外,见下一条)。握手失败时浏览器拿不到 HTTP 状态码,所以连接在打开前失败时先调一次 `GET /api/v1/admin/session`:返回 401 / 403 按 [§3.6](#36-错误处理) 处理,否则按普通断开退避重连。
+- 后台**连续 3 次**握手失败(连接都没打开过)且每次 `GET /api/v1/admin/session` 都返回 200 时,判定为来源不一致:停止自动重连,把断开横条换成"实时连接失败:请求来源与面板地址不一致,请通过面板配置的地址(PUBLIC_URL)访问后台" + 按钮"重试"(点后计数清零重新连接)。任何一次连接成功打开后计数清零。
+- 后台**退出中**([§7.2](#72-交互)):前端已主动关闭管理端 WS,不再重连;之后收到的 Close `4401` 一律忽略。
 
 ## 4. 页面:总览
 
@@ -350,7 +354,12 @@ flowchart TD
 ### 7.2 交互
 
 - 进入任何后台路由先请求 `GET /api/v1/admin/session`,成功后再渲染页面。
-- "退出" → `POST /api/v1/admin/session/logout` → 成功(204)或 401 → 整页跳转 `/`。其他错误 → 轻提示"退出失败:{error.message}"。
+- 点"退出",按以下顺序执行:
+  1. 前端标记为**退出中**:"退出"按钮禁用,文字变为"退出中…"。
+  2. 主动关闭管理端 WS(Close `1000`),停止重连。
+  3. 发 `POST /api/v1/admin/session/logout`。
+  4. 退出中期间,管理端 WS 的 Close `4401` 和任何管理请求返回的 401 都**忽略**,不跳转登录([§3.6](#36-错误处理) 的 `UNAUTHORIZED` 处理暂停)。
+  5. 只按 logout 的结果决定去向:204 或 401 → 整页跳转 `/`;其他错误 → 取消退出中标记,恢复"退出"按钮,重新连接管理端 WS,轻提示"退出失败:{error.message}"。
 
 ### 7.3 状态
 
@@ -382,7 +391,7 @@ flowchart TD
 | 顺序 | "上移""下移"两个图标按钮 | `sort_order` |
 | 名称 | 名称(单行省略,`title` 给全文),点击进入后台详情 | `name` |
 | 状态 | 状态徽标 | `online` |
-| 最后在线 | 在线时"—";否则相对时间(悬停绝对时间) | `last_seen_at` |
+| 最后在线 | 在线时"在线";否则相对时间(悬停绝对时间);`last_seen_at = null` 时"—" | `last_seen_at` |
 | agent 版本 | 等宽字体 | `agent_version` |
 | IP | 两行:IPv4、IPv6(各自单行省略,`title` 全文) | `ipv4`、`ipv6` |
 | 公开 | 开关 | `is_public` |
@@ -426,7 +435,7 @@ flowchart TD
 - 警示条(`--color-warning` 左边框):"**安装命令包含这台机器的 key,只显示这一次。** 关闭后无法再次查看,只能重新生成。"
 - "安装命令":复制块 `install_command`;下方说明"在服务器上用 root 执行。支持 Debian、Ubuntu 等使用 systemd 的 Linux(amd64 / arm64)。"
 - "仅 key"(默认收起的折叠区):复制块 `agent_key`。
-- 连接状态行(`aria-live="polite"`):`machine.online = false` 时"等待 agent 连接…"(带转圈);管理端 WS 推来该机器 `online = true` 后变为"已连接,机器在线"(`--color-online`)。
+- 连接状态行(`aria-live="polite"`,文字用 `--color-text`):初始**一律**为"等待 agent 连接…"(带转圈),不看响应中的 `machine.online`,也不读本地机器表。只有在收到响应**之后**,管理端 WS 推来 `data.machine.id` 等于该机器、且 `online = true` 的 `machine_upserted`,才变为"已连接,机器在线"(前面加 `--color-online` 圆点)。`realtime` 事件不改变这一行。这条规则依赖的服务端行为见 [§13](#13-契约差异与默认处理) 第 7 条。
 - 按钮:只有一个"完成"。
 - 关闭(点"完成"、Esc 或遮罩):**如果两个复制按钮都没成功复制过**,先弹确认"关闭后无法再次查看安装命令和 key。确定关闭?",按钮"返回复制""仍然关闭"。
 - 关闭后从内存中丢弃 `agent_key` 和 `install_command`:不写入 URL、`localStorage`、日志或错误上报。
@@ -572,11 +581,13 @@ flowchart TD
 
 ## 13. 契约差异与默认处理
 
-以下是契约没有写明、本规格先按默认值处理的地方,需要 backend-engineer 确认或补进契约:
+以下 8 处是契约没有写明或前后不一致、本规格先按默认值处理的地方。它们由 NNK-20 在契约里给出答案;**答案与这里的默认处理不一致时,以契约为准**,实现按契约改。
 
-1. **`*_bps` 的单位没有写明**(`RealtimeMetrics`、`MetricsColumnarSeries` 的 `disk_*_bps`、`net_*_bps`、`net_*_max_bps`)。默认按**字节/秒**显示(与 `*_bytes` 同为字节单位)。如果实际是比特/秒,只需要改格式化函数。
+1. **速率单位**:网络速率(`net_*_bps`、`net_*_max_bps`)可以从 `agent-ws-protocol.md` §3.2("相邻采样窗口字节差速率")推出是字节/秒;**磁盘读写速率(`disk_read_bps`、`disk_write_bps`)的单位哪里都没写**,OpenAPI 的 `RealtimeMetrics`、`MetricsColumnarSeries` 也都没有单位说明。默认磁盘读写同样按字节/秒显示。
 2. **停用的目标是否出现在公开详情里**:`PublicMachineDetailResponse.ping_targets` 和 `PingHistoryResponse.targets` 的说明是"生效目标",没有说明 `enabled = false` 的目标(以及从应用范围中移除的机器)的历史是否仍然返回。默认:前端只渲染 `PingHistoryResponse.targets` 中返回的目标,返回什么就画什么。
 3. **`scope = selected` 且 `machine_ids` 为空是否合法**没有定义。默认:前端要求至少选一台。
-4. **写接口的 403 与"移出白名单"对不上**:`components.responses.OriginMismatchError` 的描述写着"或账号已不在白名单中",示例错误码却是 `ORIGIN_MISMATCH`;而 ADR-0003 §决定.2 和错误码总表把移出白名单定为 `FORBIDDEN`。默认:前端按 `error.code` 区分,`FORBIDDEN` 显示无权限,`ORIGIN_MISMATCH` 显示来源不一致([§3.6](#36-错误处理))。
+4. **写接口的 403 与"移出白名单"对不上**:`components.responses.OriginMismatchError` 的描述写着"或账号已不在白名单中",示例错误码却是 `ORIGIN_MISMATCH`;而错误码总表和 `components.responses.ForbiddenAdminError` 把移出白名单定为 `FORBIDDEN`(ADR-0003 §决定.2 只写了返回 `403`,没写错误码)。默认:前端按 `error.code` 区分,`FORBIDDEN` 显示无权限,`ORIGIN_MISMATCH` 显示来源不一致([§3.6](#36-错误处理))。
 5. **ping 历史为空时的形状**没有示例:默认目标仍在 `targets` 中,`series` 各数组为空,前端显示"该时间范围内暂无数据"。
 6. **登录结果页的链接文字不统一**(OpenAPI 示例中分别为"返回公开面板""返回首页""返回公开首页"),建议登录子 issue 实现时统一为"返回公开首页"。不影响前端。
+7. **重新生成 key 之后的在线状态**:没有写明 `regenerateMachineKey` 响应里的 `machine.online` 是否立即为 `false`,也没有写明新 key 的 agent 连上时是否一定推送 `machine_upserted`(`online = true`)——如果旧连接断开后不满 30 秒就重连,服务端可能从未把它判为离线,也就没有"重连恢复在线"事件。默认:新 key 的 agent 完成握手后,服务端总会推送一次该机器 `online = true` 的 `machine_upserted`;[§8.5](#85-安装命令对话框key-只显示一次) 的连接状态行只认这个事件。若服务端不推送,状态行会一直停在"等待 agent 连接…",不影响关闭对话框。
+8. **`sort_order` 相同时公开端的排序**:创建和 `PATCH` 都允许传 `sort_order`,可能出现相同值;服务端再按 `created_at`、`id` 排,但 `PublicMachineSummary` 没有 `created_at`,公开端无法在本地复现同样的顺序。默认:`snapshot` 和列表接口返回的顺序为准;收到 `machine_upserted` 后按 `sort_order` **稳定排序**,`sort_order` 相同的机器保持原有相对位置,新出现的机器排在同值机器之后;下一次 `snapshot` 或重新加载时以服务端顺序覆盖。
