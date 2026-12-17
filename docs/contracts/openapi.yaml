@@ -34,9 +34,6 @@ info:
   contact:
     name: NanakoMonitor Team
     url: https://github.com/Nanako1900/NanakoMonitor
-  license:
-    name: MIT
-    url: https://opensource.org/licenses/MIT
 
 servers:
   - url: /
@@ -115,7 +112,7 @@ paths:
                 type: string
                 example: https://api.nanako.org/oauth/authorize?client_id=8f14e45fceea167a5a36dedd4bea2543&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&redirect_uri=https%3A%2F%2Fmonitor.example.com%2Fauth%2Fcallback&response_type=code&scope=profile&state=xK9pL2vQ4nR7tY1wA6sD3fG5hJ0cV8bN2mK4xQ7E9rA
             Set-Cookie:
-              description: 10 分钟有效的签名预登录状态 Cookie
+              description: 10 分钟有效的 HMAC-SHA256 签名预登录状态 Cookie(密钥由进程启动时通过 crypto/rand 随机生成 32 字节并仅存内存,绝不复用 NANAKO_CLIENT_SECRET)
               schema:
                 type: string
                 example: nanako_oauth=eyJzdGF0ZSI6...; Path=/auth/callback; Max-Age=600; HttpOnly; Secure; SameSite=Lax
@@ -131,7 +128,7 @@ paths:
     get:
       tags: [Auth]
       summary: 显式发起 Nanako OAuth 登录跳转(AC-1、AC-4)
-      description: 生成单次随机无填充 base64url `state` 与 PKCE `S256` `code_challenge`,写入 `nanako_oauth` 临时 Cookie 并重定向至 Nanako 授权页;同时作为登录失败页的"重新登录"入口(`AC-4`)。
+      description: 生成单次随机无填充 base64url `state` 与 PKCE `S256` `code_challenge`,使用进程启动时内存随机生成的独立 32 字节 HMAC-SHA256 密钥(不复用 `NANAKO_CLIENT_SECRET`)签名写入 `nanako_oauth` 临时 Cookie 并重定向至 Nanako 授权页;同时作为登录失败页的"重新登录"入口(`AC-4`)。
       operationId: startOAuthLogin
       security: []
       parameters:
@@ -550,7 +547,7 @@ paths:
     post:
       tags: [AdminSession]
       summary: 退出管理后台并立即销毁服务端会话(AC-6、AC-9)
-      description: 校验 `Origin == PUBLIC_URL`,立即删除 SQLite `sessions` 表中的对应记录并下发过期 `Set-Cookie`;此后使用旧 Cookie 调用任何管理 API 均返回 `401`(`AC-6`)。
+      description: 校验 `Origin == PUBLIC_URL`,立即删除 SQLite `sessions` 表中的对应记录、在 < 1 秒内以 Close `4401` 主动关闭该会话关联的全部 `/api/v1/admin/ws` 连接并下发过期 `Set-Cookie`;此后使用旧 Cookie 调用任何管理 API 均返回 `401`(`AC-6`)。
       operationId: logoutAdminSession
       security:
         - adminSessionCookie: []
@@ -588,7 +585,7 @@ paths:
               example:
                 server_time: '2026-12-17T10:48:00Z'
                 panel_version: v0.1.0
-                uninstall_command: curl -fsSL https://raw.githubusercontent.com/Nanako1900/NanakoMonitor/main/scripts/uninstall.sh | sh
+                uninstall_command: curl -fsSL https://raw.githubusercontent.com/Nanako1900/NanakoMonitor/v0.1.0/scripts/uninstall.sh | sh
                 machines:
                   - id: 0198c4a1-1111-7000-8000-000000000001
                     name: 东京-01
@@ -732,7 +729,7 @@ paths:
               example:
                 server_time: '2026-12-17T10:51:00Z'
                 panel_version: v0.1.0
-                uninstall_command: curl -fsSL https://raw.githubusercontent.com/Nanako1900/NanakoMonitor/main/scripts/uninstall.sh | sh
+                uninstall_command: curl -fsSL https://raw.githubusercontent.com/Nanako1900/NanakoMonitor/v0.1.0/scripts/uninstall.sh | sh
                 machines:
                   - id: 0198c4a1-2222-7000-8000-000000000002
                     name: 法兰克福-01
@@ -892,7 +889,11 @@ paths:
     delete:
       tags: [AdminMachines]
       summary: 删除机器及其全部历史数据并断开 Agent(AC-9、AC-14、AC-15)
-      description: 前端需先完成二次确认弹窗再调用本接口。服务端立即以 Close `4002` 断开该机器活跃的 Agent 连接,并在事务内级联删除该机器的三层指标、三层 Ping 记录与关联关系,旧 key 永久失效(`AC-14`、`AC-15`)。
+      description: |
+        前端需先完成二次确认弹窗再调用本接口。服务端按与 `docs/contracts/data-model.md` §3.3 一致的无竞态三步顺序执行:
+        1. 单事务内将机器标记为 `deleting = 1` 并立即用随机未下发值覆盖 `key_hash`(使旧 key 毫秒级永久失效、机器立即从所有查询中隐藏,杜绝清理期间 Agent 重连竞态,`AC-14`、`AC-15`);
+        2. 立即以 Close `4002` 断开活跃 Agent 连接并向浏览器 WebSocket 广播 `machine_removed`;
+        3. 按主键前缀分批删除该机器的三层指标与三层 Ping 历史记录,最后物理删除 `machines` 主表行(及级联的 `ping_target_machines`)。
       operationId: deleteMachine
       security:
         - adminSessionCookie: []
@@ -1233,7 +1234,8 @@ paths:
     delete:
       tags: [AdminPingTargets]
       summary: 删除 Ping 目标(含预置目标)及其全部历史数据(AC-9、AC-30、AC-33、AC-38)
-      description: 前端需先完成二次确认弹窗再调用本接口。删除后立即向原先应用范围内的在线 Agent 下推新目标列表使其停止测试(`AC-33`),并级联删除该目标在 `ping_1m`/`ping_5m`/`ping_1h` 中的全部历史记录(`AC-38`)。
+      description: |
+        前端需先完成二次确认弹窗再调用本接口。服务端先在单事务内将该目标标记为 `deleting = 1, enabled = 0`,立即向原作用范围内的在线 Agent 下推新 `targets_sync` 使其停止测试(`AC-33`),再按主键前缀分批清理 `ping_1m`/`ping_5m`/`ping_1h` 中的全部历史记录并物理删除 `ping_targets` 主表行(`AC-38`)。
       operationId: deletePingTarget
       security:
         - adminSessionCookie: []
@@ -1254,7 +1256,7 @@ paths:
     get:
       tags: [AdminMachines]
       summary: 管理后台实时状态 WebSocket 订阅升级端点(AC-1、AC-11、AC-21、AC-25)
-      description: 要求有效 `nanako_session` Cookie 且 `Origin == PUBLIC_URL`。HTTP `101` 升级后推送全部机器(含不公开机器及双栈 IP)的实时状态,帧格式见 `docs/contracts/browser-ws-protocol.md`。
+      description: 要求有效 `nanako_session` Cookie 且 `Origin == PUBLIC_URL`。HTTP `101` 升级后推送全部机器(含不公开机器及双栈 IP)的实时状态;当管理员点击退出(`AC-6`)、会话满 7 天过期(`AC-7`)或账号被移出 `ADMIN_SUBS`(`AC-5`)时,服务端主动以 Close `4401` 断开该连接。帧格式见 `docs/contracts/browser-ws-protocol.md`。
       operationId: upgradeAdminWebSocket
       security:
         - adminSessionCookie: []
@@ -1507,15 +1509,24 @@ components:
       properties:
         os_name:
           type: string
+          minLength: 1
+          maxLength: 128
+          description: 发行版及版本(服务端强制校验不含控制字符与 Unicode BiDi 字符)
           example: Debian GNU/Linux 12 (bookworm)
         kernel_version:
           type: string
+          minLength: 1
+          maxLength: 128
+          description: 内核版本(服务端强制校验不含控制字符与 Unicode BiDi 字符)
           example: 6.1.0-28-amd64
         arch:
           type: string
           enum: [amd64, arm64]
         cpu_model:
           type: string
+          minLength: 1
+          maxLength: 128
+          description: CPU 型号(服务端强制校验不含控制字符与 Unicode BiDi 字符)
           example: AMD EPYC 7763 64-Core Processor
         cpu_cores:
           type: integer
@@ -1523,6 +1534,9 @@ components:
           example: 4
         virt_type:
           type: string
+          minLength: 1
+          maxLength: 32
+          pattern: '^[A-Za-z0-9._-]+$'
           description: 虚拟化类型(如 kvm、lxc、vmware、xen、microsoft、dedicated、unknown)
           example: kvm
 
@@ -1534,9 +1548,15 @@ components:
       properties:
         mountpoint:
           type: string
+          minLength: 1
+          maxLength: 256
+          description: 挂载点绝对路径(必须以 `/` 开头,服务端强制校验不含控制字符与 Unicode BiDi 字符)
           example: /
         fs_type:
           type: string
+          minLength: 1
+          maxLength: 32
+          pattern: '^[A-Za-z0-9._-]+$'
           example: ext4
         used_bytes:
           type: integer
@@ -1618,6 +1638,7 @@ components:
           minimum: 0
         disks:
           type: array
+          maxItems: 64
           items:
             $ref: '#/components/schemas/DiskMountUsage'
         disk_read_bps:
@@ -2045,6 +2066,9 @@ components:
           nullable: true
         agent_version:
           type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[A-Za-z0-9._+-]+$'
           nullable: true
         ipv4:
           type: string
@@ -2111,6 +2135,7 @@ components:
         is_public:
           type: boolean
           default: true
+          description: 默认公开(依据 AC-11 安装完成后公开页面直接显示新机器在线并有指标;可显式传 false 创建不公开机器)
         sort_order:
           type: integer
           description: 可选排序号;省略时自动追加到末尾(`MAX(sort_order) + 1`)

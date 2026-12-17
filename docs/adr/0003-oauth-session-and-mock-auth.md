@@ -17,18 +17,19 @@
 
 1. **手动四端点 OAuth 客户端 + 严格编码规则**:
    - 默认上游根地址为 `https://api.nanako.org`,固定拼接 `/oauth/authorize`、`/oauth/token`、`/oauth/userinfo`、`/oauth/revoke` 四个路径,不引入任何 OIDC `.well-known` 发现库。
-   - 发起登录时生成 32 字节随机数编码为**无填充 base64url**(`[A-Za-z0-9_-]{43}`)作为 `state`(避免 Nanako 原样回显时 `=`、`&`、`#` 破坏回调 URL),生成 PKCE `code_verifier` 与 `S256` `code_challenge`,将 `(state, code_verifier, return_to)` 存入有效期 10 分钟的签名临时 Cookie `nanako_oauth`(`HttpOnly; Secure; SameSite=Lax; Path=/auth/callback`)。
+   - 发起登录时生成 32 字节随机数编码为**无填充 base64url**(`[A-Za-z0-9_-]{43}`)作为 `state`(避免 Nanako 原样回显时 `=`、`&`、`#` 破坏回调 URL),生成 PKCE `code_verifier` 与 `S256` `code_challenge`,将 `(state, code_verifier, return_to, exp)` 存入有效期 10 分钟的 HMAC-SHA256 签名临时 Cookie `nanako_oauth`(`HttpOnly; Secure; SameSite=Lax; Path=/auth/callback`)。签名密钥由面板进程每次启动时通过 `crypto/rand` 随机生成 32 字节并**仅保存在进程内存中**(不落盘、不写库、无需额外环境变量,**严禁复用 `NANAKO_CLIENT_SECRET`**;若面板恰好在 10 分钟登录跳转中途重启,该次未完成回调按 `AC-4` 提示重新登录即可,不影响已建立的 7 天管理会话)。
    - 回调时校验 `state`,随后以 `application/x-www-form-urlencoded` 调用 `/oauth/token`,同时提交 `client_id`、`client_secret`、`code`、`redirect_uri`、`code_verifier`(所有含 `=` 尾缀的凭据与授权码通过标准 `url.Values` 百分号编码),设置 10 秒 HTTP 超时。
    - 调用 `/oauth/userinfo` 读取 `sub`、`name`、`picture` 后,**立即在内存作用域丢弃** Nanako `access_token` 与 `refresh_token`(可选异步尽力调用 `/oauth/revoke` 撤销刚签发的令牌,失败仅记脱敏错误码,不落库、不打印令牌值),严格满足 `AC-46`。
 2. **服务端 SQLite 会话表 + 每次请求实时复核 `ADMIN_SUBS`**:
    - 验证 `sub` 属于内存白名单集合 `ADMIN_SUBS` 后,面板生成 32 字节随机高熵会话令牌,客户端 Cookie `nanako_session` 仅持有该令牌(`HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=604800`),SQLite `sessions` 表仅存其 `SHA-256` 哈希、`sub`、`name`、`picture`、`expires_at`。
-   - 每次请求管理页面或 `/api/v1/admin/*` 时,鉴权中间件同时检查:(a) `sessions` 表存在且未过期;(b) `session.sub` 仍在当前进程启动时加载的 `ADMIN_SUBS` 集合中。若已被移出 `ADMIN_SUBS`,立即删除该会话记录并返回 `403`(`AC-5`)。
-   - 退出登录(`POST /api/v1/admin/session/logout`)直接 `DELETE FROM sessions WHERE token_hash = ?` 并清除 Cookie,旧 Cookie 立刻返回 `401`(`AC-6`)。
+   - 每次请求管理页面或 `/api/v1/admin/*` 时,鉴权中间件同时检查:(a) `sessions` 表存在且未过期;(b) `session.sub` 仍在当前进程启动时加载的 `ADMIN_SUBS` 集合中。若已被移出 `ADMIN_SUBS`,立即删除该会话记录、关闭关联的 `/api/v1/admin/ws` 连接并返回 `403`(`AC-5`)。
+   - 退出登录(`POST /api/v1/admin/session/logout`)直接 `DELETE FROM sessions WHERE token_hash = ?`、立即以 Close `4401` 断开绑定该会话的所有活跃 `/api/v1/admin/ws` 连接并清除 Cookie,旧 Cookie 立刻返回 `401`(`AC-6`);后台心跳同样在会话满 7 天到期时主动断开对应管理端 WebSocket。
 3. **写操作强制同源 `Origin` 校验**:
    - 对 `/api/v1/admin/*` 的 `POST`、`PUT`、`PATCH`、`DELETE` 请求,中间件解析请求头 `Origin`(必须存在且归一化后的 `scheme://host[:port]` 与 `PUBLIC_URL` 的 Origin 完全相等),不一致或缺失一律返回 `403 ORIGIN_MISMATCH`(`AC-9`)。
-4. **通过可替换基地址接入仓库内假 OAuth 服务**:
-   - 面板支持可选环境变量 `NANAKO_OAUTH_BASE_URL`(未设置时固定为 `https://api.nanako.org`;非 `https://api.nanako.org` / `https://www.nanako.org` 时在启动日志输出测试模式警告)。
-   - 在测试辅助包/命令中实现遵循真实 Nanako 契约细节的本地假 OAuth 服务(校验表单编码、`client_secret_post`、大写 `S256`、精确 `scope=profile`、返回 44 字符带 `=` 尾缀的模拟令牌、支持 UUID 与纯数字两种 `sub` 及错误注入),使 `AC-1` 至 `AC-9` 与 `AC-46` 全部可在 CI 中无外部依赖自动验收。
+4. **编译期与运行期双重隔离的本地假 OAuth 服务**:
+   - **编译期隔离**:假 OAuth 服务实现(`internal/testutil/fakeoauth` 及端到端测试独立二进制 `cmd/fakeoauth`)全部置于 Go 构建标签 `//go:build testoauth` 下,**生产构建的 `nanako-server` 镜像中绝不编译任何假 OAuth 代码或子命令**。
+   - **运行期门禁**:`NANAKO_OAUTH_BASE_URL` 未设置时固定为 `https://api.nanako.org`;若被设为官方地址(`https://api.nanako.org` 或 `https://www.nanako.org`)以外的任何值,面板启动时**默认直接输出致命错误并退出(`exit 1`)**,仅当同时显式设置 `NANAKO_TEST_MODE=true` 时才允许启动并持续打印测试模式 `WARN` 日志,杜绝生产环境误配接入假登录服务。
+   - 假 OAuth 服务完整校验表单编码、`client_secret_post`、大写 `S256`、精确 `scope=profile`、返回 44 字符带 `=` 尾缀的模拟令牌、支持 UUID 与纯数字两种 `sub` 及错误注入,使 `AC-1` 至 `AC-9` 与 `AC-46` 全部可在 CI 中无外部依赖自动验收。
 
 ## 备选方案
 

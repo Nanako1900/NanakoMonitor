@@ -6,13 +6,16 @@
 
 ---
 
-## 1. 接入方式与形态
+## 1. 接入方式与生产隔离硬约束
 
-1. **Go 测试包 + 独立本地开发入口**:
-   - 提供 Go 包(如 `internal/testutil/fakeoauth`),可在 `go test` 中通过 `httptest.NewServer` 一行启动内存实例。
-   - 同时支持通过子命令或测试构建启动本地独立 HTTP 进程(如监听 `http://127.0.0.1:18080`),供前端/QA Playwright 端到端测试使用。
-2. **面板对接配置**:
+1. **编译期物理隔离(`//go:build testoauth`)**:
+   - 假 OAuth 服务包(`internal/testutil/fakeoauth`)及供前端/QA Playwright 端到端测试使用的独立进程入口(`cmd/fakeoauth`)**全部添加 Go 构建标签 `//go:build testoauth`**。
+   - 生产镜像构建(`Dockerfile` 中的 `go build`)不带 `testoauth` 标签,**生产 `nanako-server` 二进制内绝不包含假 OAuth 服务代码,也不提供任何启动假 OAuth 的子命令**。
+   - 在 `go test -tags testoauth ./...` 中可通过 `httptest.NewServer` 一行启动内存实例;端到端测试通过 `go run -tags testoauth ./cmd/fakeoauth --addr 127.0.0.1:18080` 独立启动。
+2. **面板运行期防误配门禁**:
+   - 面板默认固定连接 `https://api.nanako.org`。当 `NANAKO_OAUTH_BASE_URL` 被设置为官方地址(`https://api.nanako.org` 或 `https://www.nanako.org`)以外的任何地址时,**面板进程默认直接报错拒绝启动(`exit 1`)**,除非同时显式注入环境变量 `NANAKO_TEST_MODE=true`(启动时持续输出测试模式 `WARN` 日志)。
    - 测试环境下向面板注入:
+     - `NANAKO_TEST_MODE=true`
      - `NANAKO_OAUTH_BASE_URL=http://127.0.0.1:<port>`
      - `NANAKO_CLIENT_ID=test_client_id_0000000000000000`
      - `NANAKO_CLIENT_SECRET=test_secret_0000000000000000000000000000000=`(刻意带末尾 `=`,验证表单 `%3D` 编码!)

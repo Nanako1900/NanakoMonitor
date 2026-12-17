@@ -13,9 +13,13 @@
 | `GET /api/v1/public/ws` | 无需登录 | 若带 `Origin`,允许同源访问 | **仅 `is_public = true` 的机器**;严格使用 `PublicMachineSummary` 模型,**绝不含 `ipv4`、`ipv6`、`hostname`、`agent_version`、`key` 及任何未公开机器事件**(`AC-40`)。 |
 | `GET /api/v1/admin/ws` | 必须携带有效 `nanako_session` Cookie 且 `sub ∈ ADMIN_SUBS`;否则握手直接返回 HTTP `401` 或 `403`(`AC-1`、`AC-5`) | `Origin` 必须等于 `PUBLIC_URL` Origin,否则返回 `403` | 全部机器(含不公开机器),使用 `AdminMachine` 模型(含 `ipv4`、`ipv6`、`agent_version`、`is_public`)(`AC-21`、`AC-41`)。 |
 
-### 保活与自动重连
+### 保活、会话失效即断连与自动重连(`AC-5`、`AC-6`、`AC-7`)
 - 两个端点均为**服务端单向推送流**(浏览器无需发业务消息,服务端忽略客户端发来的文本帧)。
-- 服务端每 20 秒发送 WebSocket `Ping` 控制帧;客户端断线后按 `1s → 2s → 5s` 退避自动重连,重连成功后立即收到一帧全量 `snapshot` 对齐最新状态。
+- **管理端(`/api/v1/admin/ws`)会话生命周期强绑定**:
+  - 服务端按 `session_token_hash`(及 `sub`、`expires_at`)登记每条活跃的管理端 WebSocket 连接。
+  - 当管理员调用 `POST /api/v1/admin/session/logout` 退出登录时(`AC-6`),服务端在删除会话记录的同时,**在 < 1 秒内主动以 Close `4401 session_expired` 关闭该会话关联的全部 `/api/v1/admin/ws` 连接**,立即停止推送未公开机器与双栈 IP 数据。
+  - 服务端在每 20 秒心跳周期(以及连接对应的 `expires_at` 到期定时器)复核会话在 `sessions` 表中仍存在、未过 7 天有效期(`AC-7`)且 `sub` 仍在 `ADMIN_SUBS` 白名单内(`AC-5`);任一条件不满足时立即以 Close `4401 session_expired` 断开连接。前端收到 `4401` 后不再盲目重连,而是跳转刷新登录态。
+- 服务端每 20 秒发送 WebSocket `Ping` 控制帧;网络瞬断(非 `4401`)时客户端按 `1s → 2s → 5s` 退避自动重连,重连成功后立即收到一帧全量 `snapshot` 对齐最新状态。
 
 ---
 

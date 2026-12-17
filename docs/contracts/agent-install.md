@@ -15,9 +15,9 @@
   curl -fsSL https://raw.githubusercontent.com/Nanako1900/NanakoMonitor/v0.2.0/scripts/install.sh | sh -s -- --version v0.2.0
   ```
   *(同时支持传入完整 `--server ... --key ... --version ...` 重装或升级,结果幂等指向同一台机器,`AC-16`。)*
-- **标准卸载命令(`AC-19`)**:
+- **标准卸载命令(`AC-19`,同样固定到与面板当前版本一致的版本标签)**:
   ```bash
-  curl -fsSL https://raw.githubusercontent.com/Nanako1900/NanakoMonitor/main/scripts/uninstall.sh | sh
+  curl -fsSL https://raw.githubusercontent.com/Nanako1900/NanakoMonitor/v0.1.0/scripts/uninstall.sh | sh
   ```
 
 ---
@@ -31,8 +31,8 @@
 | `--server <url>` | 首次安装必填;升级时若 `/etc/nanako-monitor/agent.env` 已存在可省略 | 已装配置中的值 | 面板根地址(如 `https://monitor.example.com`,脚本自动去掉末尾 `/`)。 |
 | `--key <agent_key>` | 首次安装必填;升级时若 `/etc/nanako-monitor/agent.env` 已存在可省略 | 已装配置中的值 | 该机器独立的 Agent Key。 |
 | `--version <tag>` | 是 | — | 与面板版本一致的标签(如 `v0.1.0`),必须匹配 `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`。 |
-| `--insecure-http` | 否 | 关闭 | **仅本地/CI 测试使用**。未传该参数时,若 `--server` 以 `http://` 开头,脚本立即中文报错退出(`AC-45`)。 |
-| `--release-base-url <url>` | 否 | `https://github.com/Nanako1900/NanakoMonitor/releases/download` | **仅本地/CI 测试使用**。允许在 `AC-17` 等自动化测试中指向本地模拟 Release 静态服务。 |
+| `--insecure-http` | 否 | 关闭 | **仅本地/CI 测试使用**。未传该参数时,若 `--server` 或 `--release-base-url` 不以 `https://` 开头,脚本立即中文报错退出(`AC-45`)。 |
+| `--release-base-url <url>` | 否 | `https://github.com/Nanako1900/NanakoMonitor/releases/download` | **仅本地/CI 测试使用**。允许在 `AC-17` 等自动化测试中指向本地模拟 Release 静态服务;未传 `--insecure-http` 时只接受 `https://` 地址。 |
 
 ### 2.2 环境前置检查与中文错误提示(`AC-18`)
 脚本在改动系统任何文件前依次检查以下条件,任一不满足即向 `stderr` 输出对应中文提示并以非 0 状态码退出:
@@ -41,10 +41,11 @@
 2. **root 权限**:`id -u` 必须为 `0` → 否则输出:`错误:请使用 root 用户执行安装命令。`
 3. **CPU 架构**:`uname -m` 映射(`x86_64 -> amd64`,`aarch64 / arm64 -> arm64`),其余一律拒绝 → 输出:`错误:仅支持 amd64 或 arm64 架构(当前为 <arch>)。`
 4. **systemd 环境**:`command -v systemctl` 存在且 `/run/systemd/system` 目录存在 → 否则输出:`错误:未检测到正在运行的 systemd,当前版本仅支持使用 systemd 的 Linux 发行版。`
-5. **HTTPS 面板地址(`AC-45`)**:未显式传入 `--insecure-http` 时,`--server` 必须以 `https://` 开头 → 否则输出:`错误:面板地址必须使用 https://(本地测试请显式添加 --insecure-http)。`
+5. **HTTPS 地址强制检查(`AC-45`)**:未显式传入 `--insecure-http` 时,`--server` 与 `--release-base-url` 均必须以 `https://` 开头 → 否则分别输出:`错误:面板地址必须使用 https://(本地测试请显式添加 --insecure-http)。` 或 `错误:下载地址必须使用 https://(本地测试请显式添加 --insecure-http)。`
 6. **下载与校验工具**:检查 `curl` 与 `sha256sum` 存在。
 
-### 2.3 SHA256 强制校验与原子安装流程(`AC-11`、`AC-16`、`AC-17`)
+### 2.3 SHA256 下载校验与原子安装流程(`AC-11`、`AC-16`、`AC-17`)
+> **完整性校验边界说明**:由于 `nanako-agent-linux-${ARCH}` 与 `checksums.txt` 均从同一个 GitHub Release(`${RELEASE_BASE_URL}/${VERSION}/`)获取,该 SHA256 校验的作用是**防止下载过程中发生文件损坏、截断或版本错配(`AC-17`)**,**不能防范 GitHub 仓库/账号失守后攻击者篡改 `v*` 标签或同时替换 Release 二进制与校验文件**。若需增强供应链防篡改能力,可由仓库所有人在 GitHub 开启 `v*` 标签保护规则与 Immutable Releases。
 1. 创建临时工作目录 `TMP_DIR=$(mktemp -d)` 并注册 `trap 'rm -rf "$TMP_DIR"' EXIT`。
 2. 从 `${RELEASE_BASE_URL}/${VERSION}/` 下载:
    - `nanako-agent-linux-${ARCH}`
@@ -96,7 +97,8 @@ Restart=always
 RestartSec=5
 NoNewPrivileges=true
 ProtectSystem=strict
-ProtectHome=true
+# 使用 read-only 而非 true:既禁止 Agent 写入 /home 与 /root,又保留独立 /home 分区在挂载命名空间内可见,确保 statfs 统计与 df -B1 一致(AC-22、AC-24)
+ProtectHome=read-only
 
 [Install]
 WantedBy=multi-user.target
@@ -132,5 +134,7 @@ WantedBy=multi-user.target
 | `ADMIN_SUBS` | 否(建议必填) | 空 | 逗号分隔的管理员 `sub` 白名单(去除各项首尾空白,按不透明字符串精确匹配)。为空或未设置时公开页面正常提供服务,任何人均无法登录后台,且启动时输出 `WARN` 日志(`AC-8`)。 |
 | `PORT` | 否 | `8080` | 容器内 HTTP 监听端口。 |
 | `DATA_DIR` | 否 | `/data` | SQLite 主库与 `backups/` 所在目录(`AC-48`)。 |
-| `AGENT_RELEASE_VERSION` | 否 | 编译注入的 `VERSION` | 生成安装命令时使用的 Release 标签(如 `v0.1.0`)。 |
-| `NANAKO_OAUTH_BASE_URL` | 否 | `https://api.nanako.org` | **仅自动化测试覆盖使用**;指向本地假 OAuth 服务根地址。 |
+| `AGENT_RELEASE_VERSION` | 否 | 编译注入的 `VERSION` | 生成安装命令与卸载命令时使用的 Release 标签(如 `v0.1.0`)。 |
+| `TRUSTED_PROXIES` | 否 | `127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | 信任的反向代理(如同机/容器网络内 Coolify Traefik)CIDR 列表,逗号分隔;设为 `none` 时不信任任何转发头。详见 `agent-ws-protocol.md` §3.1。 |
+| `NANAKO_OAUTH_BASE_URL` | 否 | `https://api.nanako.org` | OAuth 服务根地址。**若设置为非官方地址(`https://api.nanako.org` 或 `https://www.nanako.org` 以外),面板默认拒绝启动(`exit 1`)**,除非同时显式设置 `NANAKO_TEST_MODE=true`。 |
+| `NANAKO_TEST_MODE` | 否 | `false` | **严禁在生产开启**。仅在本地/CI 端到端测试中显式设为 `true` 时,才允许使用非官方 `NANAKO_OAUTH_BASE_URL`,启动时持续输出 `WARN` 提示。 |

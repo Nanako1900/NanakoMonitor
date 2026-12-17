@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
     applied_at  INTEGER NOT NULL
 );
 
--- 2. 系统状态键值表(记录首次初始化标记等持久化状态)
+-- 2. 系统状态键值表(记录首次预置标记 presets_seeded,以及降采样持久化进度水位 rollup_5m_last_bucket_ts / rollup_1h_last_bucket_ts)
 CREATE TABLE IF NOT EXISTS system_meta (
     key         TEXT PRIMARY KEY,
     value       TEXT NOT NULL,
@@ -55,12 +55,16 @@ CREATE TABLE IF NOT EXISTS system_meta (
 );
 
 -- 3. 被监控机器表(AC-10..AC-22, AC-40, AC-41)
--- 注意:绝不存储明文 key 或可逆密文;key_hash 为 hex(SHA-256(raw_agent_key))(64 位小写十六进制)
+-- 注意:
+-- (1) 绝不存储明文 key 或可逆密文;key_hash 为 hex(SHA-256(raw_agent_key))(64 位小写十六进制)
+-- (2) is_public 默认值为 1(默认公开):依据 AC-11"新建机器并执行安装命令后,2 分钟内后台和公开页面都显示这台机器在线并有指标",默认公开使标准添加流程无需额外手动开启步骤;管理员可在新建或编辑时随时设为不公开
+-- (3) deleting = 1 表示机器处于异步分批清理历史数据阶段:所有列表/详情查询与 Agent 鉴权均过滤 WHERE deleting = 0
 CREATE TABLE IF NOT EXISTS machines (
     id              TEXT PRIMARY KEY,
     name            TEXT NOT NULL CHECK (length(trim(name)) BETWEEN 1 AND 50),
     key_hash        TEXT NOT NULL UNIQUE CHECK (length(key_hash) = 64),
     is_public       INTEGER NOT NULL DEFAULT 1 CHECK (is_public IN (0, 1)),
+    deleting        INTEGER NOT NULL DEFAULT 0 CHECK (deleting IN (0, 1)),
     sort_order      INTEGER NOT NULL DEFAULT 0,
     agent_version   TEXT,
     ipv4            TEXT,
@@ -79,7 +83,7 @@ CREATE TABLE IF NOT EXISTS machines (
 );
 
 CREATE INDEX IF NOT EXISTS idx_machines_public_sort
-    ON machines (is_public, sort_order ASC, created_at ASC, id ASC);
+    ON machines (deleting, is_public, sort_order ASC, created_at ASC, id ASC);
 
 -- 4. 管理后台会话表(AC-2, AC-5, AC-6, AC-7, AC-46)
 -- 注意:绝不存储 Nanako 的 access_token / refresh_token;token_hash 为 hex(SHA-256(cookie_token))
@@ -105,6 +109,7 @@ CREATE TABLE IF NOT EXISTS ping_targets (
                     (type = 'tcp' AND port BETWEEN 1 AND 65535)
                 ),
     enabled     INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    deleting    INTEGER NOT NULL DEFAULT 0 CHECK (deleting IN (0, 1)),
     scope       TEXT NOT NULL CHECK (scope IN ('all', 'selected')),
     sort_order  INTEGER NOT NULL DEFAULT 0,
     created_at  INTEGER NOT NULL,
@@ -112,7 +117,7 @@ CREATE TABLE IF NOT EXISTS ping_targets (
 );
 
 CREATE INDEX IF NOT EXISTS idx_ping_targets_sort
-    ON ping_targets (sort_order ASC, created_at ASC, id ASC);
+    ON ping_targets (deleting, sort_order ASC, created_at ASC, id ASC);
 
 -- 6. Ping 目标与指定机器关联表(仅当 scope = 'selected' 时写入;AC-32)
 CREATE TABLE IF NOT EXISTS ping_target_machines (
@@ -290,9 +295,13 @@ CREATE TABLE IF NOT EXISTS ping_1h (
        - `max_rtt_ms = MAX(max_rtt_ms)`
        - `avg_rtt_ms = SUM(avg_rtt_ms * recv_i) / SUM(recv_i)`
        - `jitter_ms = SUM(jitter_ms * recv_i) / SUM(recv_i)`
-4. **调度时机与断线补传联动(`AC-26`)**:
-   - 定时任务每 5 分钟(偏移 +15 秒,等待当分钟批次落库)聚合上一个已闭合 5 分钟窗口;每整点(+30 秒)聚合上一小时窗口。
-   - 当收到 Agent 补传批次且最小 `bucket_ts` 早于最新聚合进度时,将该机器涉及的 `[min_ts, max_ts]` 对齐窗口压入内存去重队列,异步在 10 秒内以 `INSERT ... ON CONFLICT DO UPDATE` 重算受影响的 `5m` 与 `1h` 桶。
+4. **持久化进度水位、启动补算与断线补传联动(`AC-26`)**:
+   - **持久化进度水位**:`system_meta` 表维护两个十进制 Unix 秒水位键:
+     - `rollup_5m_last_bucket_ts`:最近一次已完成聚合的 `5m` 桶起始时间戳。
+     - `rollup_1h_last_bucket_ts`:最近一次已完成聚合的 `1h` 桶起始时间戳。
+   - **启动自动追平**:面板每次启动(含 Coolify 重新部署耗时数十分钟后恢复)时读取上述水位(首次建库尚无水位时,取原始表 `MIN(bucket_ts)` 对齐桶或当前已闭合前一桶作为起点),按桶顺序逐批追平 `(last_bucket_ts + step) .. 当前最新已闭合桶`,并在每个桶聚合事务内同步推进 `system_meta` 水位,确保重启窗口内的 `5m`/`1h` 桶绝不漏算。
+   - **常态调度**:定时任务每 5 分钟(偏移 +15 秒)从 `rollup_5m_last_bucket_ts` 推进至最新已闭合 `5m` 桶;每整点(+30 秒)从 `rollup_1h_last_bucket_ts` 推进至最新已闭合 `1h` 桶。
+   - **断线补传重算**:当收到 Agent 补传批次且最小 `bucket_ts <= rollup_5m_last_bucket_ts` 时,将该机器涉及的 `[min_ts, max_ts]` 对齐窗口压入去重队列,在 10 秒内以 `INSERT ... ON CONFLICT DO UPDATE` 重算受影响的 `5m` 与 `1h` 桶。
 
 ### 3.3 保留期与自动清理(`AC-28`、`AC-14`、`AC-38`)
 
@@ -307,7 +316,10 @@ CREATE TABLE IF NOT EXISTS ping_1h (
 - **走主键前缀的高效清理(零二级索引开销)**:
   - 对 `metrics_*`:遍历所有 `machine_id`,执行 `DELETE FROM metrics_30s WHERE machine_id = ? AND bucket_ts < ?`(直接命中复合主键前缀,无需全表扫描)。
   - 对 `ping_*`:遍历 `(machine_id, target_id)` 组合,执行 `DELETE FROM ping_1m WHERE machine_id = ? AND target_id = ? AND bucket_ts < ?`。
-  - 删除单目标(`AC-38`)或单机器(`AC-14`)时:同样在删除主表记录前按 `machine_id`(及 `target_id`)分批删除时序行,单次写锁持有时间控制在 < 50 ms。
+  - **删除机器(`AC-14`)与删除目标(`AC-38`)的无竞态三步流程**(与 `openapi.yaml` 完全一致):
+    1. **第一步(毫秒级墓碑与凭据立即作废)**:在单个写事务内将目标行标记为 `deleting = 1`——对机器同时将 `key_hash` 覆盖为新生成的未下发随机 64 位十六进制值(使旧 key 在毫秒级永久失效,彻底杜绝清理期间 Agent 退避重连竞态,`AC-14`、`AC-15`),对目标同时将 `enabled = 0`(若受影响行数为 0 则返回 `404`);所有公开/管理查询与 Agent 握手均过滤 `WHERE deleting = 0`,因此资源在第一步提交瞬间即从界面消失。
+    2. **第二步(即时断连与状态同步)**:对机器立即以 Close `4002 machine_deleted` 关闭活跃 Agent 连接(丢弃该连接在途未落库批次)并向浏览器 WebSocket 推送 `machine_removed`;对目标立即向原作用范围内的在线 Agent 下推新 `targets_sync` 使其停止探测。
+    3. **第三步(分批清理历史数据并物理删主表行)**:按主键前缀分批删除该机器或该目标在 6 张(或 3 张)时序表中的历史记录(单批最多 10,000 行,单次写锁持有 < 50 ms),全部清空后执行 `DELETE FROM machines WHERE id = ?`(或 `DELETE FROM ping_targets WHERE id = ?`,级联清理 `ping_target_machines`)。面板启动时自动扫描残留的 `deleting = 1` 记录继续完成步骤 3,保证进程中途重启后清理不留残余。
 
 ---
 

@@ -26,7 +26,7 @@ X-Agent-Protocol-Version: 1
 User-Agent: nanako-agent/v0.1.0 (linux; amd64)
 ```
 
-- 面板提取 `Bearer` 令牌,计算 `lower(hex(SHA-256(token)))` 并在 `machines.key_hash` 上匹配(常量时间复核):
+- 面板提取 `Bearer` 令牌,计算 `lower(hex(SHA-256(token)))` 并在 `machines` 表按 `WHERE key_hash = ? AND deleting = 0` 匹配(常量时间复核):
   - **key 缺失、格式错误、已重新生成作废或机器已删除**:面板在 HTTP 层直接返回 `401 Unauthorized`(JSON 错误体 `{"error":{"code":"INVALID_AGENT_KEY","message":"agent key 无效或已吊销"}}`),不升级 WebSocket,后台绝不自动创建新机器(`AC-15`),且面板日志不得记录明文 key(`AC-46`)。
   - **协议主版本不支持**:返回 `426 Upgrade Required`(`{"error":{"code":"UNSUPPORTED_PROTOCOL_VERSION","message":"不支持的 Agent 协议版本"}}`)。
   - **校验通过**:返回 `101 Switching Protocols` 升级为 WebSocket;若该 `machine_id` 已有未关闭的旧连接,面板先向旧连接发送 Close `4000 superseded` 并将其替换。
@@ -94,8 +94,15 @@ WebSocket 建连后 Agent **第一条**必须发送 `hello`;运行期间若内�
 }
 ```
 
-- `ipv4` / `ipv6`:类型 `string | null`,由 Agent 从本机非虚拟网卡采集全局单播地址上报(若某协议栈未配置则为 `null`);若两者均为 `null`,面板仅用连接来源 IP 兜底对应协议栈。**该字段仅在管理后台可见,绝不进入任何公开 API 或公开 WebSocket(`AC-21`、`AC-40`)。**
+- **双栈 IP 采集与按协议栈独立兜底(`AC-21`、`AC-40`)**:
+  1. **Agent 侧上报**:Agent 扫描本机非虚拟网卡,仅提取**公网全局单播地址**(排除回环、链路本地、RFC 1918 私网 IPv4 `10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、CGNAT `100.64.0.0/10` 以及 IPv6 ULA `fc00::/7`);若某协议栈在网卡上无公网地址(例如 AWS / 阿里云 1:1 NAT 云主机网卡仅配私网 IPv4),该协议栈字段上报 `null`。
+  2. **面板侧按协议栈分别兜底**:面板对 `ipv4` 和 `ipv6` **独立判断**(而非仅当两者同时为 `null` 时才兜底):若 `hello.payload.ipv4` 非空则取上报值,若为 `null` 且解析出的真实客户端连接 IP 为 IPv4,则以该连接 IPv4 填入 `machines.ipv4`;`ipv6` 同理独立处理。这样在网卡仅有私网 IPv4 + 公网 IPv6 的 1:1 NAT 双栈云主机上,若通过 IPv4 连入仍能正确补齐公网 `ipv4`。
+  3. **反向代理来源 IP 可信解析(`TRUSTED_PROXIES`)**:仅当底层 TCP `RemoteAddr` 落在环境变量 `TRUSTED_PROXIES` 配置的可信代理网段内(默认覆盖本地与容器网络 `127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`)时,面板才从右向左逆序遍历 `X-Forwarded-For` 取**第一个不属于 `TRUSTED_PROXIES` 的地址**(若无 `X-Forwarded-For` 则回退 `X-Real-IP` / `RemoteAddr`),防止客户端伪造最左侧转发头;若直连 `RemoteAddr` 不在可信代理网段内,一律忽略所有转发头直接使用 `RemoteAddr`。
+  4. **隐私隔离**:`ipv4` 与 `ipv6` **仅在管理后台可见,绝不进入任何公开 API 或公开 WebSocket(`AC-40`)**。
 - **严禁上报主机名 `hostname`**(`AC-40`)。
+- **服务端入站字符串长度与字符集校验**(防脏数据与公开页展示污染):
+  - 所有字符串必须为合法 UTF-8,且**禁止包含任何 ASCII 控制字符(`0x00–0x1F`、`0x7F`)或 Unicode 双向控制字符(BiDi override)**;违反约束的帧直接丢弃并记录脱敏警告日志。
+  - 长度与格式上限:`agent_version` 1–64 字符(仅限 `[A-Za-z0-9._+-]`);`os_name` 1–128 字符;`kernel_version` 1–128 字符;`cpu_model` 1–128 字符;`virt_type` 1–32 字符(仅限 `[A-Za-z0-9._-]`)。
 
 ### 3.2 `realtime` — 2 秒实时指标快照(`AC-22`、`AC-23`、`AC-24`)
 每 **2 秒**发送一次。面板仅在内存中更新最新快照并向已订阅的浏览器 WebSocket 推送,**不写入 SQLite,断线期间也不缓冲补传**。
@@ -146,6 +153,7 @@ WebSocket 建连后 Agent **第一条**必须发送 `hello`;运行期间若内�
   - 读取 `/proc/mounts`,排除虚拟与只读镜像文件系统:`tmpfs`、`devtmpfs`、`overlay`、`squashfs`、`proc`、`sysfs`、`cgroup`、`cgroup2`、`devpts`、`nsfs`、`autofs`、`efivarfs`、`tracefs`、`securityfs`、`pstore`、`bpf`、`ramfs`、`iso9660`、`udf`、`fuse.portal`。
   - 对每个真实挂载点调用 `statfs`:`total_bytes = f_blocks * f_frsize`,`used_bytes = (f_blocks - f_bfree) * f_frsize`(与 GNU `df -B1` 的 `Size` 和 `Used` 列口径一致,误差 < 1%,满足 `AC-24`)。
   - 按底层块设备号 `st_dev` 去重后求和得到顶层 `disk_used_bytes` 与 `disk_total_bytes`(防止 bind mount 重复计入总容量)。
+  - **服务端挂载点字段校验**:`disks` 数组单机最多接受 **64 个**挂载点;`mountpoint` 必须以 `/` 开头、长度 1–256 字符且不含任何控制字符或 Unicode BiDi 字符;`fs_type` 长度 1–32 字符且仅限 `[A-Za-z0-9._-]`。超出约束的异常帧由服务端拒绝。
 - **网络速率与累计流量**:读取 `/proc/net/dev`,**严格排除** `lo`、`docker*`、`veth*`、`br-*`、`virbr*` 网卡(`AC-24`),其余网卡求和计算开机累计字节数与相邻采样窗口字节差速率。
 
 ### 3.3 `metrics_batch` — 30 秒时序指标点上报与补传(`AC-26`、`AC-27`)
@@ -253,6 +261,8 @@ Agent 对生效目标列表中每个目标每秒独立发起 1 次探测(单次�
 }
 ```
 
+- **单向只读约定(`AC-44`)**:`realtime_interval_sec`、`metrics_interval_sec`、`ping_interval_sec` 仅为服务端声明的协议预期常量(供日志自检或版本诊断),**Agent 固定按自身编译内置周期(2s / 30s / 60s)运行,绝不根据 `welcome` 返回的数值动态改变采集或探测频率**,防止该字段演变为远程改写 Agent 行为的配置入口。
+
 ### 4.2 `targets_sync` — 下发当前机器生效的 Ping 目标列表(`AC-32`、`AC-33`、`AC-44`)
 触发时机:
 1. Agent 完成 `hello` 握手后立即下发一次全量生效列表;
@@ -327,5 +337,5 @@ Agent                                              面板 (SQLite)
 
 - **不丢不重保证**:
   1. 若 `metrics_batch` 已写入 SQLite 但 `ack` 在返回途中再次断网,下次重连后 Agent 会重发同一批 `bucket_ts`;面板通过自然复合主键 `ON CONFLICT DO NOTHING` 自动幂等忽略重复点并返回 `ack`。
-  2. 若 `ping_batch` 中包含断网期间已被管理员删除的 `target_id`,面板在插入前过滤掉不存在于 `ping_targets` 的记录,其余合法记录正常入库并返回 `ack`,避免外键错误卡死补传队列。
+  2. 若 `ping_batch` 中包含断网期间已被管理员删除(不存在于 `ping_targets` 或 `deleting = 1`)的 `target_id`,面板在插入前过滤掉这些记录,其余合法记录正常入库并返回 `ack`,避免外键错误卡死补传队列。
   3. 面板拒绝 `bucket_ts > server_now + 120`(时钟严重超前)或 `bucket_ts < server_now - 604800`(早于 7 天保留期)的无效点并在 `ack` 中跳过,不阻塞后续正常点。
