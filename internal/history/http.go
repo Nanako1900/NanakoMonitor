@@ -81,7 +81,7 @@ func (s *Service) QueryMetricsHistory(ctx context.Context, machineID, rawRange s
 	toTS := AlignBucket(nowUnix, spec.MetricsStepSec)
 	fromTS := toTS - spec.SpanSec
 
-	expectedCap := int(spec.SpanSec/spec.MetricsStepSec) + 1
+	expectedCap := int(spec.SpanSec / spec.MetricsStepSec)
 	series := NewMetricsColumnarSeries(expectedCap)
 
 	if !spec.Aggregated {
@@ -97,7 +97,7 @@ func (s *Service) QueryMetricsHistory(ctx context.Context, machineID, rawRange s
 				net_rx_bps, net_tx_bps,
 				tcp_conns, udp_conns, process_count
 			 FROM metrics_30s
-			 WHERE machine_id = ? AND bucket_ts >= ? AND bucket_ts <= ?
+			 WHERE machine_id = ? AND bucket_ts > ? AND bucket_ts <= ?
 			 ORDER BY bucket_ts ASC`,
 			machineID, fromTS, toTS,
 		)
@@ -166,7 +166,7 @@ func (s *Service) QueryMetricsHistory(ctx context.Context, machineID, rawRange s
 				net_tx_bps, net_tx_max_bps,
 				tcp_conns, udp_conns, process_count
 			 FROM %s
-			 WHERE machine_id = ? AND bucket_ts >= ? AND bucket_ts <= ?
+			 WHERE machine_id = ? AND bucket_ts > ? AND bucket_ts <= ?
 			 ORDER BY bucket_ts ASC`,
 			spec.MetricsTable,
 		)

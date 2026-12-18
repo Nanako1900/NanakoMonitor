@@ -628,6 +628,15 @@ func TestBackup_DailySnapshotPrune7AndStartupCatchUp_AC49(t *testing.T) {
 	if backups[0].Name != "monitor-20261218-030000.db" || backups[6].Name != "monitor-20261212-030000.db" {
 		t.Fatalf("unexpected retained range: newest=%s oldest=%s", backups[0].Name, backups[6].Name)
 	}
+	for _, b := range backups {
+		info, statErr := os.Stat(b.Path)
+		if statErr != nil {
+			t.Fatalf("stat backup %s: %v", b.Path, statErr)
+		}
+		if gotPerm := info.Mode().Perm(); gotPerm != 0o600 {
+			t.Fatalf("backup %s mode = %04o, want 0600", b.Name, gotPerm)
+		}
+	}
 
 	entries, _ := os.ReadDir(filepath.Join(dir, "backups"))
 	for _, e := range entries {
@@ -665,6 +674,100 @@ func TestBackup_DailySnapshotPrune7AndStartupCatchUp_AC49(t *testing.T) {
 	}
 	if restoredPoints != 9 {
 		t.Fatalf("restored metrics_30s count = %d, want 9", restoredPoints)
+	}
+}
+
+func TestMetricsHistory_FullRangePointCaps_HalfOpenInterval(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "monitor.db")
+	ctx := context.Background()
+
+	// Align now to 3600s so to_ts is identical to nowUnix across 30s / 300s / 3600s steps,
+	// and seed 370 days (> 365d) with 0 ping targets so every tier is densely populated
+	// including the exact left boundary bucket_ts == from_ts.
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	if _, err := history.RunSeed(ctx, history.SeedOptions{
+		DBPath:   dbPath,
+		Machines: 1,
+		Targets:  0,
+		Days:     370,
+		Now:      now,
+	}, io.Discard); err != nil {
+		t.Fatalf("RunSeed: %v", err)
+	}
+
+	store, err := db.Open(ctx, dir)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	var machineID string
+	if err := store.Reader.QueryRowContext(ctx, "SELECT id FROM machines LIMIT 1").Scan(&machineID); err != nil {
+		t.Fatalf("query seeded machine id: %v", err)
+	}
+
+	histSvc, err := history.NewService(history.Config{
+		Now: func() time.Time { return now },
+	}, store, discardLogger())
+	if err != nil {
+		t.Fatalf("history.NewService: %v", err)
+	}
+
+	handler := server.NewHandler(
+		store,
+		nil,
+		discardLogger(),
+		server.WithPublicRoutes(histSvc.RegisterPublicRoutes),
+	)
+
+	cases := []struct {
+		rng      string
+		wantStep int64
+		wantSpan int64
+		wantPts  int
+	}{
+		{rng: "1h", wantStep: 30, wantSpan: 3600, wantPts: 120},
+		{rng: "6h", wantStep: 30, wantSpan: 21600, wantPts: 720},
+		{rng: "24h", wantStep: 30, wantSpan: 86400, wantPts: 2880},
+		{rng: "7d", wantStep: 300, wantSpan: 604800, wantPts: 2016},
+		{rng: "30d", wantStep: 300, wantSpan: 2592000, wantPts: 8640},
+		{rng: "1y", wantStep: 3600, wantSpan: 31536000, wantPts: 8760},
+	}
+
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/public/machines/%s/metrics?range=%s", machineID, tc.rng), nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("range=%s status=%d body=%s", tc.rng, rec.Code, rec.Body.String())
+		}
+
+		var got history.MetricsHistoryResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("range=%s decode: %v", tc.rng, err)
+		}
+
+		t.Logf("range=%s from_ts=%d to_ts=%d step=%ds points=%d",
+			tc.rng, got.FromTS, got.ToTS, got.StepSeconds, len(got.Series.Timestamps))
+
+		if got.ToTS-got.FromTS != tc.wantSpan {
+			t.Fatalf("range=%s to_ts - from_ts = %d, want %d", tc.rng, got.ToTS-got.FromTS, tc.wantSpan)
+		}
+		if got.StepSeconds != tc.wantStep {
+			t.Fatalf("range=%s step_seconds = %d, want %d", tc.rng, got.StepSeconds, tc.wantStep)
+		}
+		if len(got.Series.Timestamps) != tc.wantPts {
+			t.Fatalf("range=%s points = %d, want %d", tc.rng, len(got.Series.Timestamps), tc.wantPts)
+		}
+		if got.Series.Timestamps[0] != got.FromTS+tc.wantStep {
+			t.Fatalf("range=%s first timestamp = %d, want from_ts+step = %d (left-open)",
+				tc.rng, got.Series.Timestamps[0], got.FromTS+tc.wantStep)
+		}
+		if got.Series.Timestamps[len(got.Series.Timestamps)-1] != got.ToTS {
+			t.Fatalf("range=%s last timestamp = %d, want to_ts = %d (right-closed)",
+				tc.rng, got.Series.Timestamps[len(got.Series.Timestamps)-1], got.ToTS)
+		}
 	}
 }
 

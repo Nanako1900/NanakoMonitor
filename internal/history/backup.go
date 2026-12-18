@@ -83,6 +83,11 @@ func (s *Service) RunBackup(ctx context.Context, now time.Time) (string, error) 
 	}
 	_ = backupConn.Close()
 
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("chmod backup %s: %w", tmpPath, err)
+	}
+
 	if err := os.Rename(tmpPath, finalPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return "", fmt.Errorf("atomic rename backup %s -> %s: %w", tmpPath, finalPath, err)
