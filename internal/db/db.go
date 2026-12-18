@@ -41,14 +41,27 @@ func Open(ctx context.Context, dataDir string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve data dir: %w", err)
 	}
-	backupsDir := filepath.Join(absDir, "backups")
+	return OpenFile(ctx, filepath.Join(absDir, "monitor.db"))
+}
+
+// OpenFile ensures the parent directory and sibling backups/ directory exist for dbPath,
+// initializes the SQLite database with WAL and PRAGMAs, runs pending migrations, and opens
+// both the single-writer and concurrent-reader pools.
+func OpenFile(ctx context.Context, dbPath string) (*Store, error) {
+	if strings.TrimSpace(dbPath) == "" {
+		return nil, errors.New("dbPath must not be empty")
+	}
+	absPath, err := filepath.Abs(dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("resolve db path: %w", err)
+	}
+	parentDir := filepath.Dir(absPath)
+	backupsDir := filepath.Join(parentDir, "backups")
 	if err := os.MkdirAll(backupsDir, 0o750); err != nil {
 		return nil, fmt.Errorf("create data/backups directory: %w", err)
 	}
 
-	dbPath := filepath.Join(absDir, "monitor.db")
-
-	writer, err := sql.Open("sqlite", buildDSN(dbPath, false))
+	writer, err := sql.Open("sqlite", buildDSN(absPath, false))
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite writer: %w", err)
 	}
@@ -60,7 +73,7 @@ func Open(ctx context.Context, dataDir string) (*Store, error) {
 		return nil, err
 	}
 
-	reader, err := sql.Open("sqlite", buildDSN(dbPath, true))
+	reader, err := sql.Open("sqlite", buildDSN(absPath, true))
 	if err != nil {
 		_ = writer.Close()
 		return nil, fmt.Errorf("open sqlite reader: %w", err)
@@ -72,7 +85,7 @@ func Open(ctx context.Context, dataDir string) (*Store, error) {
 	store := &Store{
 		Writer:     writer,
 		Reader:     reader,
-		DBPath:     dbPath,
+		DBPath:     absPath,
 		BackupsDir: backupsDir,
 	}
 	if err := store.HealthCheck(ctx); err != nil {

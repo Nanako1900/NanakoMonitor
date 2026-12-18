@@ -113,3 +113,31 @@ func TestSPAServesStaticAssetsAndBlocksDotfilesAndUnknownAPI(t *testing.T) {
 		t.Fatalf("GET /api/v1/admin/session without WithAuth = %d, want 401", rec.Code)
 	}
 }
+
+func TestMultipleWithPublicRoutesCompose(t *testing.T) {
+	h := NewHandler(
+		stubChecker{},
+		nil,
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		WithPublicRoutes(func(mux *http.ServeMux) {
+			mux.HandleFunc("GET /api/v1/public/a", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("a"))
+			})
+		}),
+		WithPublicRoutes(func(mux *http.ServeMux) {
+			mux.HandleFunc("GET /api/v1/public/b", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("b"))
+			})
+		}),
+	)
+
+	for _, path := range []string{"/api/v1/public/a", "/api/v1/public/b"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200", path, rec.Code)
+		}
+	}
+}

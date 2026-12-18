@@ -28,8 +28,8 @@ type Option func(*handlerConfig)
 
 type handlerConfig struct {
 	authSvc      *auth.Service
-	adminRoutes  func(adminMux *http.ServeMux, authSvc *auth.Service)
-	publicRoutes func(mux *http.ServeMux)
+	adminRoutes  []func(adminMux *http.ServeMux, authSvc *auth.Service)
+	publicRoutes []func(mux *http.ServeMux)
 }
 
 // WithAuth wires Nanako OAuth login/callback, /admin entry guard, and /api/v1/admin/*
@@ -50,7 +50,9 @@ func WithAuth(authSvc *auth.Service) Option {
 // completely bypass RequireAdmin authentication, ADMIN_SUBS verification, and Origin checks.
 func WithAdminRoutes(register func(adminMux *http.ServeMux, authSvc *auth.Service)) Option {
 	return func(cfg *handlerConfig) {
-		cfg.adminRoutes = register
+		if register != nil {
+			cfg.adminRoutes = append(cfg.adminRoutes, register)
+		}
 	}
 }
 
@@ -59,7 +61,9 @@ func WithAdminRoutes(register func(adminMux *http.ServeMux, authSvc *auth.Servic
 // WithAdminRoutes instead so RequireAdmin cannot be bypassed.
 func WithPublicRoutes(register func(mux *http.ServeMux)) Option {
 	return func(cfg *handlerConfig) {
-		cfg.publicRoutes = register
+		if register != nil {
+			cfg.publicRoutes = append(cfg.publicRoutes, register)
+		}
 	}
 }
 
@@ -141,8 +145,8 @@ func NewHandler(checker HealthChecker, staticFS fs.FS, logger *slog.Logger, opts
 		adminMux := http.NewServeMux()
 		adminMux.HandleFunc("/api/v1/admin/session", cfg.authSvc.HandleGetSession)
 		adminMux.HandleFunc("/api/v1/admin/session/logout", cfg.authSvc.HandleLogout)
-		if cfg.adminRoutes != nil {
-			cfg.adminRoutes(adminMux, cfg.authSvc)
+		for _, register := range cfg.adminRoutes {
+			register(adminMux, cfg.authSvc)
 		}
 
 		protectedAdminAPI := cfg.authSvc.RequireAdmin(adminMux)
@@ -168,8 +172,8 @@ func NewHandler(checker HealthChecker, staticFS fs.FS, logger *slog.Logger, opts
 		mux.Handle("/api/v1/admin/", failClosedAdminAPI)
 	}
 
-	if cfg.publicRoutes != nil {
-		cfg.publicRoutes(mux)
+	for _, register := range cfg.publicRoutes {
+		register(mux)
 	}
 
 	mux.Handle("/", spaHandler)

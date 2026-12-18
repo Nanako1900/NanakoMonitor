@@ -15,7 +15,7 @@
 .
 ├── Dockerfile                         # 面板单镜像多阶段构建（前端构建 -> Go 静态编译 -> Alpine 运行时）
 ├── cmd/
-│   ├── nanako-server/                 # 面板服务端入口（后续在此扩展 seed 模拟数据子命令）
+│   ├── nanako-server/                 # 面板服务端入口与 seed 模拟数据生成子命令
 │   ├── nanako-agent/                  # 被监控机 Agent 入口（Linux amd64/arm64 静态二进制）
 │   └── fakeoauth/                     # 仅在 //go:build testoauth 下编译的独立假 OAuth 测试进程
 ├── internal/
@@ -28,6 +28,7 @@
 │   ├── protocol/                      # Agent 与面板共用的 WebSocket 协议消息类型与双端清洗截断规则
 │   ├── auth/                          # Nanako OAuth 登录、7 天会话与管理 API 鉴权/Origin 中间件
 │   ├── machines/                      # 机器管理 API、公开机器 API、Agent WebSocket 接入与浏览器实时推送
+│   ├── history/                       # 历史指标落库去重、5m/1h 降采样与补算、保留期自动清理、历史查询 API、每日备份与 seed
 │   ├── agent/                         # Agent 指标采集、60 分钟环形缓冲与 WebSocket 上报补传
 │   └── testutil/fakeoauth/            # //go:build testoauth 本地假 OAuth 测试服务
 ├── web/                               # React + Vite + TypeScript 前端工程，构建产物 dist/ 通过 embed.go 编入面板
@@ -225,7 +226,53 @@ curl -fsSL https://raw.githubusercontent.com/Nanako1900/NanakoMonitor/v0.1.0/scr
 
 ## 备份恢复
 
-> 待 `NNK-15` 补充 `/data/backups` 每日自动快照机制与从任意快照恢复数据的操作步骤。
+### 每日自动快照机制
+
+面板容器自动在持久化卷 `/data/backups/` 下维护 SQLite 一致性单文件快照（`AC-49`）：
+
+- **执行时间**：每日 **UTC `03:00`** 自动生成一份快照；若容器启动时 `/data/backups/` 中尚无快照，或最新一份快照距当前已超过 24 小时，面板会在启动 **5 分钟**后自动补跑一次快照。
+- **在线无锁生成**：后台通过独立只读事务执行 `VACUUM INTO '/data/backups/monitor-YYYYMMDD-HHMMSS.db.tmp'`，完成后原子重命名为 `monitor-YYYYMMDD-HHMMSS.db`，全程不阻塞在线 Agent 上报或页面查询，生成的 `.db` 文件紧凑完整且不依赖 `-wal` / `-shm`。
+- **自动保留策略**：按文件名时间戳降序仅保留最新 **7 份**快照，自动清理更早的快照文件。
+
+### 从快照恢复数据
+
+按以下 4 步可将面板恢复至 `/data/backups/` 中的任意一份快照（恢复期间必须先停止面板容器，避免进程继续写入 `/data/monitor.db`）：
+
+#### 场景 A：使用 Docker 数据卷（或 Coolify 宿主机容器）
+
+```bash
+# 1. 停止面板容器（Coolify 部署请先在 Coolify 控制台点击 Stop 停止应用容器）
+docker stop nanako-monitor
+
+# 2. 查看可用快照文件列表（将 nanako-monitor-data 替换为实际挂载的卷名或宿主机目录）
+docker run --rm -v nanako-monitor-data:/data alpine:3.23 ls -lh /data/backups/
+
+# 3. 移走或删除现有的主库及 WAL/SHM 文件，并将选定快照复制为 /data/monitor.db
+docker run --rm -v nanako-monitor-data:/data \
+  -e SNAPSHOT="monitor-20261217-030000.db" \
+  alpine:3.23 sh -euxc '
+    rm -f /data/monitor.db /data/monitor.db-wal /data/monitor.db-shm
+    cp "/data/backups/${SNAPSHOT}" /data/monitor.db
+  '
+
+# 4. 重新启动面板容器并验证恢复结果（Coolify 部署请在控制台点击 Start）
+docker start nanako-monitor
+curl -fsS http://127.0.0.1:8080/healthz
+```
+
+#### 场景 B：直接操作本地挂载目录（设数据目录为 `$DATA_DIR`）
+
+```bash
+# 1. 停止正在运行的 nanako-server 进程或容器
+# 2. 删除现有的 monitor.db 及关联 WAL/SHM 文件
+rm -f "$DATA_DIR/monitor.db" "$DATA_DIR/monitor.db-wal" "$DATA_DIR/monitor.db-shm"
+
+# 3. 将选定快照复制为 monitor.db
+cp "$DATA_DIR/backups/monitor-YYYYMMDD-HHMMSS.db" "$DATA_DIR/monitor.db"
+
+# 4. 重新启动 nanako-server 并通过 /healthz 与页面确认机器、目标和历史数据已恢复
+curl -fsS http://127.0.0.1:8080/healthz
+```
 
 ---
 
@@ -249,6 +296,13 @@ go test -v -race -tags testoauth ./...
 # 编译面板与 Agent 二进制
 CGO_ENABLED=0 go build ./cmd/nanako-server
 CGO_ENABLED=0 go build ./cmd/nanako-agent
+
+# 生成模拟历史数据（AC-29 性能基准：50 台机器 × 9 个目标 × 365 天；加 --include-expired 可同时写入超期样本用于 AC-28 验证）
+./nanako-server seed \
+  --db /tmp/nanako-bench/monitor.db \
+  --machines 50 \
+  --targets 9 \
+  --days 365
 ```
 
 ### 前端开发
