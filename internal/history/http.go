@@ -15,15 +15,15 @@ import (
 // RegisterPublicRoutes registers public metrics and ping history endpoints onto the outer ServeMux
 // via server.WithPublicRoutes. Never register /api/v1/admin/* endpoints here.
 func (s *Service) RegisterPublicRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/v1/public/machines/{machine_id}/metrics", s.HandleGetPublicMachineMetrics)
-	mux.HandleFunc("GET /api/v1/public/machines/{machine_id}/ping", s.HandleGetPublicMachinePing)
+	mux.Handle("GET /api/v1/public/machines/{machine_id}/metrics", withGzip(http.HandlerFunc(s.HandleGetPublicMachineMetrics)))
+	mux.Handle("GET /api/v1/public/machines/{machine_id}/ping", withGzip(http.HandlerFunc(s.HandleGetPublicMachinePing)))
 }
 
 // RegisterAdminRoutes registers authenticated admin metrics and ping history endpoints onto the
 // RequireAdmin-protected adminMux via server.WithAdminRoutes.
 func (s *Service) RegisterAdminRoutes(adminMux *http.ServeMux, _ *auth.Service) {
-	adminMux.HandleFunc("GET /api/v1/admin/machines/{machine_id}/metrics", s.HandleGetAdminMachineMetrics)
-	adminMux.HandleFunc("GET /api/v1/admin/machines/{machine_id}/ping", s.HandleGetAdminMachinePing)
+	adminMux.Handle("GET /api/v1/admin/machines/{machine_id}/metrics", withGzip(http.HandlerFunc(s.HandleGetAdminMachineMetrics)))
+	adminMux.Handle("GET /api/v1/admin/machines/{machine_id}/ping", withGzip(http.HandlerFunc(s.HandleGetAdminMachinePing)))
 }
 
 // HandleGetPublicMachineMetrics handles GET /api/v1/public/machines/{machine_id}/metrics (AC-27, AC-29, AC-39, AC-40, AC-41).
