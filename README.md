@@ -17,7 +17,7 @@
 ├── cmd/
 │   ├── nanako-server/                 # 面板服务端入口（后续在此扩展 seed 模拟数据子命令）
 │   ├── nanako-agent/                  # 被监控机 Agent 入口（Linux amd64/arm64 静态二进制）
-│   └── fakeoauth/                     # [待 NNK-10 添加] 仅在 //go:build testoauth 下编译的独立假 OAuth 进程
+│   └── fakeoauth/                     # 仅在 //go:build testoauth 下编译的独立假 OAuth 测试进程
 ├── internal/
 │   ├── config/                        # 容器环境变量解析与启动安全门禁
 │   ├── db/                            # SQLite 读写分离连接池（WAL + PRAGMA）与 schema 迁移
@@ -25,9 +25,9 @@
 │   │       └── 001_initial_schema.sql # 全部 12 张表与索引定义（对齐 docs/contracts/data-model.md §2）
 │   ├── server/                        # HTTP 路由、/healthz 与嵌入式前端静态资源分发
 │   ├── version/                       # 编译期注入版本号（默认 v0.1.0）
-│   ├── auth/                          # [待 NNK-10 添加] Nanako OAuth 登录、会话与管理 API 鉴权中间件
+│   ├── auth/                          # Nanako OAuth 登录、7 天会话与管理 API 鉴权/Origin 中间件
 │   ├── agent/                         # [待 NNK-14 添加] Agent 指标采集、环形缓冲与探测逻辑
-│   └── testutil/fakeoauth/            # [待 NNK-10 添加] //go:build testoauth 本地假 OAuth 测试服务
+│   └── testutil/fakeoauth/            # //go:build testoauth 本地假 OAuth 测试服务
 ├── web/                               # React + Vite + TypeScript 前端工程，构建产物 dist/ 通过 embed.go 编入面板
 │   └── src/
 │       ├── api/                       # 契约类型、接口请求层与错误处理（公开页与后台共用）
@@ -111,7 +111,44 @@ curl -fsS http://127.0.0.1:8080/healthz
 
 ## OAuth 应用注册
 
-> 待 `NNK-10` 补充 Nanako 开发者后台 OAuth 应用注册步骤、权限范围（`scope=profile`）及生产/本地回调地址（`<PUBLIC_URL>/auth/callback`）配置说明。
+管理后台仅支持 [Nanako OAuth 2.0](https://docs.nanako.org/nanako/oauth2/) 登录。部署前请先在 Nanako 注册 OAuth 应用：
+
+1. **创建应用**：登录 `nanako.org`，进入开发者后台新建 OAuth 2.0 应用（每个 Nanako 账号仅可注册一个应用，提交后需等待人工审核）。
+2. **认证方式与权限范围**：
+   - 授权模式：授权码模式 + PKCE（面板固定使用大写 `code_challenge_method=S256` 与随机 `state`）。
+   - Token 客户端认证方式：选择 **`client_secret_post`**（通过 `application/x-www-form-urlencoded` 表单提交 `client_id` 与 `client_secret`）。
+   - 权限范围（Scope）：仅勾选 **`profile`**（不要勾选 `openid`；面板仅在登录瞬间调用 `/oauth/userinfo` 读取 `sub`、`name`、`picture`，随后立即撤销并丢弃 Nanako 签发的 `access_token` / `refresh_token`，不写入数据库或日志）。
+3. **填写回调地址（Redirect URIs）**：
+   回调地址必须与面板环境变量 `<PUBLIC_URL>/auth/callback` **逐字符完全一致**（末尾不带 `/`）：
+   - **生产回调地址**：`https://<你的面板域名>/auth/callback`（例如 `https://monitor.example.com/auth/callback`）
+   - **本地开发回调地址**（可选同时登记）：`http://localhost:8080/auth/callback`（Nanako 仅允许本地开发地址使用 `http://`）
+4. **配置面板环境变量**：
+   - `PUBLIC_URL`：面板对外完整根地址（如 `https://monitor.example.com`，无尾斜杠）。
+   - `NANAKO_CLIENT_ID` / `NANAKO_CLIENT_SECRET`：填入审核通过后获得的凭据。
+   - `ADMIN_SUBS`：填入允许访问管理后台的管理员 `sub` 白名单，多个账号用英文逗号分隔（兼容 UUID 与老账号纯数字格式，例如 `0198c4a1-7f3e-7b21-9d04-1a2b3c4d5e6f,42`）。若留空，公开监控页面仍正常可用，但管理后台禁止任何人登录。
+   - 面板默认直连官方端点 `https://api.nanako.org` 下的 `/oauth/authorize`、`/oauth/token`、`/oauth/userinfo`、`/oauth/revoke`（不使用 `.well-known` 自动发现）。
+
+### 本地无凭据联调（假 OAuth 服务）
+
+本地开发与自动化测试无需真实 Nanako 凭据，可启动仓库内置的假 OAuth 服务（仅在 `-tags testoauth` 下编译，生产二进制绝不包含该代码）：
+
+```bash
+# 终端 1：启动本地假 OAuth 服务（加 --manual 可在浏览器显示账号切换页）
+go run -tags testoauth ./cmd/fakeoauth \
+  --addr 127.0.0.1:18080 \
+  --redirect-uris http://localhost:8080/auth/callback \
+  --manual
+
+# 终端 2：以测试模式启动面板（严禁在生产环境设置 NANAKO_TEST_MODE=true）
+PUBLIC_URL="http://localhost:8080" \
+DATA_DIR="$(mktemp -d)" \
+NANAKO_TEST_MODE="true" \
+NANAKO_OAUTH_BASE_URL="http://127.0.0.1:18080" \
+NANAKO_CLIENT_ID="test_client_id_0000000000000000" \
+NANAKO_CLIENT_SECRET="test_secret_0000000000000000000000000000000=" \
+ADMIN_SUBS="0198c4a1-7f3e-7b21-9d04-1a2b3c4d5e6f,42" \
+go run ./cmd/nanako-server
+```
 
 ---
 
