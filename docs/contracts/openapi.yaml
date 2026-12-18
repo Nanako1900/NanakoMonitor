@@ -1763,7 +1763,7 @@ components:
         disks:
           type: array
           maxItems: 64
-          description: 真实挂载点明细列表(上限 64 项;超过 64 项时固定保留 `/` 并按 `total_bytes DESC, used_bytes DESC, mountpoint ASC` 取前 64 项,同时将 `disks_truncated` 置为 `true`;顶层 `disk_used_bytes`/`disk_total_bytes` 仍按截断前全部真实块设备统计)
+          description: 真实挂载点明细列表(上限为含 `/` 在内共 64 项;超过 64 项时根挂载点 `/` 固定排第 1,其余按 `total_bytes DESC, used_bytes DESC, mountpoint ASC` 排序,保留含 `/` 在内共 64 项,同时将 `disks_truncated` 置为 `true`;顶层 `disk_used_bytes`/`disk_total_bytes` 仍按截断前全部真实块设备统计)
           items:
             $ref: '#/components/schemas/DiskMountUsage'
         disks_truncated:
