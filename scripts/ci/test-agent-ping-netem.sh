@@ -270,11 +270,10 @@ try:
     sleep_until(start + 60 * minutes + 1)
     result = records([start + 60 * i for i in range(minutes)])
 
-    # Each backward wall clock step of more than 1 s (seen in local VMs) repeats a second and adds a probe,
-    # so check the average rather than every single minute.
+    # A backward wall clock step of more than 1 s (seen in local VMs) repeats a second and adds a probe, hence
+    # the tolerance of 1. Every record is checked on its own so that one bad target cannot hide in an average.
     sent = [r["sent_count"] for rows in result.values() for r in rows]
-    mean = sum(sent) / len(sent)
-    check(59 <= mean <= 61, f"probes per target and minute: mean {mean:.2f}, range {min(sent)}-{max(sent)} (AC-34)")
+    check(all(59 <= n <= 61 for n in sent), f"probes per target and minute: {min(sent)}-{max(sent)} in {len(sent)} records (AC-34)")
     before = [r for t in lossy for r in baseline[t]]
     after = [r for t in lossy for r in result[t]]
     check(loss_pct(before) == 0, f"loss without netem: {loss_pct(before):.2f}%")
