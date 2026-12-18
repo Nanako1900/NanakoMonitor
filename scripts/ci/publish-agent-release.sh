@@ -95,6 +95,24 @@ fi
 
 # --- NNK-16 实现区（参数解析与版本标签校验已由 scripts/ci/scripts_test.go 守护，请保留上方接口） ---
 
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+VERSION_GO_FILE="${REPO_ROOT}/internal/version/version.go"
+if [ ! -f "$VERSION_GO_FILE" ]; then
+  echo "error: version source file '$VERSION_GO_FILE' not found" >&2
+  exit 1
+fi
+
+SOURCE_VERSION="$(sed -nE 's/^[[:space:]]*(var|const)[[:space:]]+Version([[:space:]]+string)?[[:space:]]*=[[:space:]]*"([^"]+)".*$/\3/p' "$VERSION_GO_FILE" | head -n 1)"
+if [ -z "$SOURCE_VERSION" ]; then
+  echo "error: failed to parse Version from '$VERSION_GO_FILE'" >&2
+  exit 1
+fi
+
+if [ "$TAG" != "$SOURCE_VERSION" ]; then
+  echo "error: release tag '$TAG' does not match Version '$SOURCE_VERSION' in internal/version/version.go; update internal/version/version.go before pushing tag" >&2
+  exit 1
+fi
+
 if [ -z "${GH_TOKEN:-}" ]; then
   echo "error: GH_TOKEN environment variable is required to publish a release" >&2
   exit 1

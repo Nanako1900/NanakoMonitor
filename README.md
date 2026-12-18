@@ -219,7 +219,7 @@ curl -fsSL https://raw.githubusercontent.com/Nanako1900/NanakoMonitor/v0.1.0/scr
 | 环境配置文件 | `/etc/nanako-monitor/agent.env` | `0600` (`root:root`) | 存放 `NANAKO_SERVER_URL`、`NANAKO_AGENT_KEY`、`NANAKO_INSECURE_HTTP` |
 | systemd 服务单元 | `/etc/systemd/system/nanako-agent.service` | `0644` (`root:root`) | 开机自启、崩溃自动重启与只读文件系统沙箱保护 |
 
-- **发布新版本**：全仓库版本号单一来源为 `internal/version/version.go` 中的 `Version`（`Dockerfile` 默认直接继承该值，Coolify 构建无需传 `build-arg`）。发新版时只需修改 `internal/version/version.go` 的 `Version` 并合并到 `main`，随后推送匹配的 `v*` 标签（如 `v0.2.0`），GitHub Actions（`.github/workflows/release.yml`）会自动构建并上传 `nanako-agent-linux-amd64`、`nanako-agent-linux-arm64` 与 `checksums.txt` 到对应的 GitHub Release。
+- **发布新版本**：全仓库版本号单一来源为 `internal/version/version.go` 中的 `Version`（`Dockerfile` 默认直接继承该值，Coolify 构建无需传 `build-arg`）。发新版时只需修改 `internal/version/version.go` 的 `Version` 并合并到 `main`，随后推送匹配的 `v*` 标签（如 `v0.2.0`；标签必须与 `internal/version/version.go` 中的 `Version` 一致，否则发布失败），GitHub Actions（`.github/workflows/release.yml`）会自动构建并上传 `nanako-agent-linux-amd64`、`nanako-agent-linux-arm64` 与 `checksums.txt` 到对应的 GitHub Release。
 
 ---
 

@@ -665,3 +665,66 @@ esac
 		t.Fatalf("https agent.env = %q, want %q", string(httpsEnv), wantHTTPSEnv)
 	}
 }
+
+func TestTruncatedPipelineNeverExecutesPartialScript(t *testing.T) {
+	t.Parallel()
+
+	installBytes, err := os.ReadFile("./install.sh")
+	if err != nil {
+		t.Fatalf("read install.sh: %v", err)
+	}
+	uninstallBytes, err := os.ReadFile("./uninstall.sh")
+	if err != nil {
+		t.Fatalf("read uninstall.sh: %v", err)
+	}
+
+	// Cut points inside main() { ... } and right before `main "$@"` must never execute any command.
+	installMainCall := bytes.LastIndex(installBytes, []byte("\nmain \"$@\""))
+	if installMainCall <= 0 {
+		t.Fatalf("install.sh missing trailing main \"$@\" invocation")
+	}
+	for _, cut := range []int{len(installBytes) / 4, len(installBytes) / 2, (len(installBytes) * 9) / 10, installMainCall} {
+		sb := newScriptSandbox(t)
+		pathEnv := sb.materialize()
+		cmd := exec.Command("sh", "-s", "--", "--server", "https://monitor.example.com", "--key", "nm_test_123", "--version", "v0.1.0")
+		cmd.Stdin = bytes.NewReader(installBytes[:cut])
+		cmd.Env = []string{
+			"PATH=" + pathEnv,
+			"NANAKO_INSTALL_ROOT=" + sb.rootDir,
+			"TMPDIR=" + os.TempDir(),
+		}
+		_ = cmd.Run()
+		sb.assertNoInstalledFiles()
+		if _, statErr := os.Stat(sb.systemctlLog); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("truncated install.sh (cut=%d) unexpectedly invoked systemctl", cut)
+		}
+	}
+
+	uninstallMainCall := bytes.LastIndex(uninstallBytes, []byte("\nmain \"$@\""))
+	if uninstallMainCall <= 0 {
+		t.Fatalf("uninstall.sh missing trailing main \"$@\" invocation")
+	}
+	for _, cut := range []int{len(uninstallBytes) / 3, (len(uninstallBytes) * 4) / 5, uninstallMainCall} {
+		sb := newScriptSandbox(t)
+		pathEnv := sb.materialize()
+		sentinelBin := filepath.Join(sb.rootDir, "usr", "local", "bin", "nanako-agent")
+		if mkErr := os.MkdirAll(filepath.Dir(sentinelBin), 0o755); mkErr != nil {
+			t.Fatalf("mkdir sentinel dir: %v", mkErr)
+		}
+		if wErr := os.WriteFile(sentinelBin, []byte("keep"), 0o755); wErr != nil {
+			t.Fatalf("write sentinel bin: %v", wErr)
+		}
+
+		cmd := exec.Command("sh")
+		cmd.Stdin = bytes.NewReader(uninstallBytes[:cut])
+		cmd.Env = []string{
+			"PATH=" + pathEnv,
+			"NANAKO_INSTALL_ROOT=" + sb.rootDir,
+			"TMPDIR=" + os.TempDir(),
+		}
+		_ = cmd.Run()
+		if _, statErr := os.Stat(sentinelBin); statErr != nil {
+			t.Fatalf("truncated uninstall.sh (cut=%d) deleted %s: %v", cut, sentinelBin, statErr)
+		}
+	}
+}

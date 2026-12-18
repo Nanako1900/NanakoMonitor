@@ -292,9 +292,55 @@ exit 99
 		t.Fatalf("unexpected gh invocations for stable tag:\n%s", logStr)
 	}
 
-	// 3. Positive test: prerelease tag v0.1.0-rc.1 passes --prerelease and exits 0.
+	// 3. Tag mismatch protection test: --tag differing from internal/version/version.go must exit 1 before calling gh.
 	_ = os.Remove(ghLogFile)
-	preCmd := exec.Command("bash", "./publish-agent-release.sh", "--tag", testTag, "--out-dir", outDir)
+	mismatchCmd := exec.Command("bash", "./publish-agent-release.sh", "--tag", "v0.2.0", "--out-dir", outDir)
+	mismatchCmd.Env = append(os.Environ(),
+		"PATH="+basePath,
+		"GH_TOKEN=test-token",
+		"RELEASE_REPO=Nanako1900/NanakoMonitor",
+		"FAKE_GH_LOG="+ghLogFile,
+		"FAKE_GH_RELEASE_EXISTS=false",
+	)
+	mismatchOut, err := mismatchCmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected publish-agent-release.sh to fail when --tag != internal/version/version.go, but exited 0:\n%s", string(mismatchOut))
+	}
+	var mismatchExit *exec.ExitError
+	if !errors.As(err, &mismatchExit) || mismatchExit.ExitCode() != 1 {
+		t.Fatalf("expected exit code 1 on version.go mismatch, got %v\n%s", err, string(mismatchOut))
+	}
+	if !strings.Contains(string(mismatchOut), "does not match Version 'v0.1.0' in internal/version/version.go") {
+		t.Fatalf("expected mismatch reason in output, got:\n%s", string(mismatchOut))
+	}
+	if _, statErr := os.Stat(ghLogFile); !errors.Is(statErr, os.ErrNotExist) {
+		ghCalls, _ := os.ReadFile(ghLogFile)
+		t.Fatalf("gh must not be called when tag mismatches version.go, got calls:\n%s", string(ghCalls))
+	}
+
+	// 4. Positive test: prerelease tag matching internal/version/version.go passes --prerelease and exits 0.
+	tempRepo := t.TempDir()
+	if mkErr := os.MkdirAll(filepath.Join(tempRepo, "scripts", "ci"), 0o755); mkErr != nil {
+		t.Fatalf("mkdir tempRepo scripts/ci: %v", mkErr)
+	}
+	if mkErr := os.MkdirAll(filepath.Join(tempRepo, "internal", "version"), 0o755); mkErr != nil {
+		t.Fatalf("mkdir tempRepo internal/version: %v", mkErr)
+	}
+	pubScriptBytes, readErr := os.ReadFile("./publish-agent-release.sh")
+	if readErr != nil {
+		t.Fatalf("read publish-agent-release.sh: %v", readErr)
+	}
+	tempPubScript := filepath.Join(tempRepo, "scripts", "ci", "publish-agent-release.sh")
+	if wErr := os.WriteFile(tempPubScript, pubScriptBytes, 0o755); wErr != nil {
+		t.Fatalf("write temp publish script: %v", wErr)
+	}
+	tempVerGo := fmt.Sprintf("package version\n\nvar Version = %q\n", testTag)
+	if wErr := os.WriteFile(filepath.Join(tempRepo, "internal", "version", "version.go"), []byte(tempVerGo), 0o644); wErr != nil {
+		t.Fatalf("write temp version.go: %v", wErr)
+	}
+
+	_ = os.Remove(ghLogFile)
+	preCmd := exec.Command("bash", tempPubScript, "--tag", testTag, "--out-dir", outDir)
 	preCmd.Env = append(os.Environ(),
 		"PATH="+basePath,
 		"GH_TOKEN=test-token",
@@ -303,14 +349,14 @@ exit 99
 		"FAKE_GH_RELEASE_EXISTS=false",
 	)
 	if preOut, preErr := preCmd.CombinedOutput(); preErr != nil {
-		t.Fatalf("publish-agent-release.sh prerelease case failed: %v\n%s", preErr, string(preOut))
+		t.Fatalf("publish-agent-release.sh prerelease matching version.go case failed: %v\n%s", preErr, string(preOut))
 	}
 	preLog, _ := os.ReadFile(ghLogFile)
 	if !strings.Contains(string(preLog), "--prerelease") {
 		t.Fatalf("expected --prerelease for tag %s, got:\n%s", testTag, string(preLog))
 	}
 
-	// 4. Overwrite protection test (NNK-23 review requirement): existing Release must fail with exit code 1 and never upload/clobber.
+	// 5. Overwrite protection test (NNK-23 review requirement): existing Release must fail with exit code 1 and never upload/clobber.
 	_ = os.Remove(ghLogFile)
 	existsCmd := exec.Command("bash", "./publish-agent-release.sh", "--tag", "v0.1.0", "--out-dir", outDir)
 	existsCmd.Env = append(os.Environ(),
