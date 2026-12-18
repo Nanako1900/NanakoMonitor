@@ -1013,7 +1013,7 @@ section > h2 {
 /* 与 charts/plot.ts 里 100% 丢包的斜纹对应 */
 .loss-swatch--full {
   background-image: repeating-linear-gradient(
-    135deg,
+    45deg,
     transparent 0 3px,
     var(--loss-hatch) 3px 4.5px
   );
