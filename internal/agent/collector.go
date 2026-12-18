@@ -201,6 +201,31 @@ func (c *Collector) CollectHello() protocol.HelloPayload {
 	return sanitized
 }
 
+// CollectInstantRealtime gathers instantaneous non-delta gauges (load, memory, swap, mounts,
+// cumulative network byte totals, socket counts, process count, uptime) without advancing or
+// overwriting the cumulative rate baselines primed by Prime(). Used for the immediate first
+// realtime frame sent right after hello before the first 2-second sampling window elapses.
+func (c *Collector) CollectInstantRealtime() protocol.RealtimeMetrics {
+	var m protocol.RealtimeMetrics
+
+	m.Load1, m.Load5, m.Load15 = readLoadAvg(filepath.Join(c.opts.ProcRoot, "loadavg"))
+	m.MemUsedBytes, m.MemTotalBytes, m.SwapUsedBytes, m.SwapTotalBytes = readMemInfo(filepath.Join(c.opts.ProcRoot, "meminfo"))
+	m.Disks, m.DisksTruncated, m.DiskUsedBytes, m.DiskTotalBytes = collectDiskMounts(
+		filepath.Join(c.opts.ProcRoot, "mounts"),
+		c.opts.Statfs,
+	)
+	if _, totalRx, totalTx, netErr := readProcNetDev(filepath.Join(c.opts.ProcRoot, "net", "dev")); netErr == nil {
+		m.NetRxTotalBytes = clampUint64ToInt64(totalRx)
+		m.NetTxTotalBytes = clampUint64ToInt64(totalTx)
+	}
+	m.TCPConns, m.UDPConns = readSocketCounts(filepath.Join(c.opts.ProcRoot, "net"))
+	m.ProcessCount = readProcessCount(c.opts.ProcRoot)
+	m.UptimeSeconds = readUptimeSeconds(filepath.Join(c.opts.ProcRoot, "uptime"))
+
+	sanitized, _ := protocol.SanitizeRealtimeMetrics(m)
+	return sanitized
+}
+
 // CollectRealtime samples all 2-second machine metrics defined in docs/contracts/agent-ws-protocol.md §3.2.
 func (c *Collector) CollectRealtime() protocol.RealtimeMetrics {
 	c.mu.Lock()

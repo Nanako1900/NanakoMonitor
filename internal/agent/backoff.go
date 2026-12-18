@@ -36,7 +36,7 @@ func NewBackoff() *Backoff {
 }
 
 // Next returns the next sleep duration and advances the attempt counter.
-// When authRejected is true (e.g. HTTP 401, HTTP 426, or Close 4001/4002), the base lower bound is raised to 30s.
+// When authRejected is true (e.g. HTTP 401, HTTP 426, or Close 4000/4001/4002), the base lower bound is raised to 30s.
 func (b *Backoff) Next(authRejected bool) time.Duration {
 	initial := b.Initial
 	if initial <= 0 {

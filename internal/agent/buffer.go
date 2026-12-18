@@ -179,6 +179,7 @@ type MetricsRingBuffer struct {
 	points       []protocol.MetricsPoint
 	inFlight     map[string][]int64 // batch_id -> bucket_ts slice sent on current connection
 	inFlightTS   map[int64]string   // bucket_ts -> batch_id
+	connGen      uint64             // monotonically increasing connection generation token
 	seq          uint64
 }
 
@@ -193,11 +194,31 @@ func NewMetricsRingBuffer(capacity int) *MetricsRingBuffer {
 		points:       make([]protocol.MetricsPoint, 0, capacity),
 		inFlight:     make(map[string][]int64),
 		inFlightTS:   make(map[int64]string),
+		connGen:      1,
 	}
 }
 
+// BeginConn advances the active connection generation and clears any previous in-flight markers,
+// returning the generation token that callers must pass to NextBatch.
+func (b *MetricsRingBuffer) BeginConn() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.connGen++
+	clear(b.inFlight)
+	clear(b.inFlightTS)
+	return b.connGen
+}
+
+// ConnGen returns the current active connection generation token.
+func (b *MetricsRingBuffer) ConnGen() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.connGen
+}
+
 // Push inserts or updates a 30-second aligned MetricsPoint (bucket_ts % 30 == 0).
-// When full, the oldest unacknowledged point is evicted.
+// When full, the oldest unacknowledged point is evicted along with its in-flight tracking entry.
 func (b *MetricsRingBuffer) Push(pt protocol.MetricsPoint) {
 	pt.BucketTS = AlignBucket30s(pt.BucketTS)
 
@@ -223,15 +244,41 @@ func (b *MetricsRingBuffer) Push(pt protocol.MetricsPoint) {
 	for len(b.points) > b.capacity {
 		evicted := b.points[0]
 		b.points = slices.Delete(b.points, 0, 1)
-		delete(b.inFlightTS, evicted.BucketTS)
+		if batchID, wasInFlight := b.inFlightTS[evicted.BucketTS]; wasInFlight {
+			delete(b.inFlightTS, evicted.BucketTS)
+			b.removePointFromInFlightBatchLocked(batchID, evicted.BucketTS)
+		}
 	}
 }
 
-// NextBatch packages up to 120 unsent points on the current connection in ascending BucketTS order
-// and marks them in-flight under a unique batch_id. Points remain in the ring buffer until Ack(batchID).
-func (b *MetricsRingBuffer) NextBatch(nowUnixSec int64) (protocol.MetricsBatchPayload, bool) {
+func (b *MetricsRingBuffer) removePointFromInFlightBatchLocked(batchID string, evictedTS int64) {
+	tsList, exists := b.inFlight[batchID]
+	if !exists {
+		return
+	}
+	remaining := tsList[:0]
+	for _, ts := range tsList {
+		if ts != evictedTS {
+			remaining = append(remaining, ts)
+		}
+	}
+	if len(remaining) == 0 {
+		delete(b.inFlight, batchID)
+		return
+	}
+	b.inFlight[batchID] = remaining
+}
+
+// NextBatch packages up to 120 unsent points for the active connection generation connGen in ascending
+// BucketTS order and marks them in-flight under a unique batch_id. Calls carrying a stale connGen
+// (from a disconnected session racing with ResetInFlight/BeginConn) are rejected.
+func (b *MetricsRingBuffer) NextBatch(connGen uint64, nowUnixSec int64) (protocol.MetricsBatchPayload, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+
+	if connGen == 0 || connGen != b.connGen {
+		return protocol.MetricsBatchPayload{}, false
+	}
 
 	batchPoints := make([]protocol.MetricsPoint, 0, min(len(b.points), b.maxBatchSize))
 	for _, pt := range b.points {
@@ -298,14 +345,23 @@ func (b *MetricsRingBuffer) Ack(batchID string) int {
 	return removed
 }
 
-// ResetInFlight clears per-connection in-flight state upon disconnect so all unacknowledged
-// points still in the ring buffer will be retransmitted after reconnecting (§5).
-func (b *MetricsRingBuffer) ResetInFlight() {
+// ResetInFlight advances connGen (invalidating any concurrent NextBatch call from the closing connection)
+// and clears per-connection in-flight state so all unacknowledged points will be retransmitted after reconnecting (§5).
+func (b *MetricsRingBuffer) ResetInFlight() uint64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	b.connGen++
 	clear(b.inFlight)
 	clear(b.inFlightTS)
+	return b.connGen
+}
+
+// InFlightBatchCount returns the number of active in-flight batch entries currently tracked.
+func (b *MetricsRingBuffer) InFlightBatchCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.inFlight)
 }
 
 // Len returns the number of unacknowledged 30-second points currently held in the ring buffer.

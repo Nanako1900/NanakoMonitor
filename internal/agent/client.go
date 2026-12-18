@@ -62,6 +62,7 @@ type Agent struct {
 
 type connSession struct {
 	conn     *websocket.Conn
+	connGen  uint64
 	writeMu  sync.Mutex
 	welcomed bool
 	closed   bool
@@ -149,9 +150,8 @@ func (a *Agent) Run(ctx context.Context) error {
 }
 
 func (a *Agent) samplingLoop(ctx context.Context) {
-	// Take an initial snapshot immediately so the very first connection has data ready.
-	a.sampleOnce()
-
+	// Skip the immediate t=0 sample right after Prime() so the first sample entering
+	// latestRealtime and BucketAggregator measures deltas over a full RealtimeInterval window.
 	ticker := time.NewTicker(a.opts.RealtimeInterval)
 	defer ticker.Stop()
 
@@ -248,7 +248,10 @@ func (a *Agent) runSingleSession(ctx context.Context) (authRejected bool, err er
 		return false, fmt.Errorf("dial websocket: %w", dialErr)
 	}
 
-	sess := &connSession{conn: conn}
+	sess := &connSession{
+		conn:    conn,
+		connGen: a.buffer.BeginConn(),
+	}
 	conn.SetReadLimit(protocol.MaxFrameSize)
 	_ = conn.SetReadDeadline(time.Now().Add(a.opts.ReadIdleTimeout))
 
@@ -306,7 +309,9 @@ func (a *Agent) runSingleSession(ctx context.Context) (authRejected bool, err er
 		if readErr != nil {
 			var closeErr *websocket.CloseError
 			if errors.As(readErr, &closeErr) {
-				if closeErr.Code == protocol.CloseKeyRevoked || closeErr.Code == protocol.CloseMachineDeleted {
+				if closeErr.Code == protocol.CloseSuperseded ||
+					closeErr.Code == protocol.CloseKeyRevoked ||
+					closeErr.Code == protocol.CloseMachineDeleted {
 					return true, fmt.Errorf("closed by panel (%d %s)", closeErr.Code, closeErr.Text)
 				}
 			}
@@ -426,7 +431,7 @@ func (a *Agent) handleInboundFrame(sess *connSession, data []byte) error {
 
 func (a *Agent) flushMetricsBatches(sess *connSession, nowUnix int64) {
 	for {
-		batch, ok := a.buffer.NextBatch(nowUnix)
+		batch, ok := a.buffer.NextBatch(sess.connGen, nowUnix)
 		if !ok {
 			return
 		}
@@ -450,12 +455,10 @@ func (a *Agent) getOrCollectRealtime() protocol.RealtimeMetrics {
 	}
 	a.stateMu.RUnlock()
 
-	rt := a.collector.CollectRealtime()
-	a.stateMu.Lock()
-	a.latestRealtime = rt
-	a.hasLatest = true
-	a.stateMu.Unlock()
-	return rt
+	// Before the first 2-second tick fires, collect instantaneous gauges without overwriting
+	// Prime()'s cumulative CPU/disk/network counter baseline or feeding a near-zero Δt sample
+	// into the 30-second BucketAggregator.
+	return a.collector.CollectInstantRealtime()
 }
 
 func (a *Agent) writeEnvelope(sess *connSession, msgType string, ts int64, payload any) error {

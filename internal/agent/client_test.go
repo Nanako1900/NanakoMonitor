@@ -121,7 +121,8 @@ func TestBucketAggregatorAnd60MinRingBuffer(t *testing.T) {
 		t.Fatalf("buffer Len = %d, want 120", buf.Len())
 	}
 
-	batch, ok := buf.NextBatch(baseTS + 130*30)
+	connGen := buf.BeginConn()
+	batch, ok := buf.NextBatch(connGen, baseTS+130*30)
 	if !ok || len(batch.Points) != 120 {
 		t.Fatalf("expected NextBatch of 120 points, got ok=%v len=%d", ok, len(batch.Points))
 	}
@@ -136,7 +137,7 @@ func TestBucketAggregatorAnd60MinRingBuffer(t *testing.T) {
 	}
 
 	// While in-flight on same connection, NextBatch returns false until new points arrive or ResetInFlight() on disconnect.
-	if _, ok := buf.NextBatch(baseTS + 130*30); ok {
+	if _, ok := buf.NextBatch(connGen, baseTS+130*30); ok {
 		t.Fatal("expected no duplicate NextBatch while already in-flight on same connection")
 	}
 	// Points are NOT removed from ring buffer before Ack!
@@ -144,9 +145,9 @@ func TestBucketAggregatorAnd60MinRingBuffer(t *testing.T) {
 		t.Fatalf("points must remain buffered before Ack, got Len=%d", buf.Len())
 	}
 
-	// Simulate disconnect before Ack arrives -> ResetInFlight makes all 120 points retransmittable.
-	buf.ResetInFlight()
-	retryBatch, ok := buf.NextBatch(baseTS + 131*30)
+	// Simulate disconnect before Ack arrives -> ResetInFlight makes all 120 points retransmittable on new generation.
+	reconnectGen := buf.ResetInFlight()
+	retryBatch, ok := buf.NextBatch(reconnectGen, baseTS+131*30)
 	if !ok || len(retryBatch.Points) != 120 {
 		t.Fatalf("expected all 120 points retransmitted after unacked disconnect, got ok=%v len=%d", ok, len(retryBatch.Points))
 	}
@@ -155,6 +156,111 @@ func TestBucketAggregatorAnd60MinRingBuffer(t *testing.T) {
 	removed := buf.Ack(retryBatch.BatchID)
 	if removed != 120 || buf.Len() != 0 {
 		t.Fatalf("after Ack: removed=%d Len=%d, want 120 and 0", removed, buf.Len())
+	}
+}
+
+func TestRingBufferEvictionCleansInFlightBatches(t *testing.T) {
+	t.Parallel()
+
+	buf := NewMetricsRingBuffer(DefaultMetricsBufferCapacity)
+	connGen := buf.BeginConn()
+	baseTS := int64(1797600000)
+
+	// 1. Multi-point batch partially then fully evicted without Ack:
+	// Push 3 points, send them as a single batch, then push 120 more single-point batches without Ack.
+	for i := 0; i < 3; i++ {
+		buf.Push(protocol.MetricsPoint{BucketTS: baseTS + int64(i)*30, CPUPct: float64(i)})
+	}
+	multiBatch, ok := buf.NextBatch(connGen, baseTS+90)
+	if !ok || len(multiBatch.Points) != 3 {
+		t.Fatalf("expected 3-point initial batch, got ok=%v len=%d", ok, len(multiBatch.Points))
+	}
+
+	// Push 500 more 30s points (over 4 hours without any Ack from panel), calling NextBatch on each tick.
+	var evictedSingleBatchID string
+	var latestBatchID string
+	for i := 3; i < 503; i++ {
+		ts := baseTS + int64(i)*30
+		buf.Push(protocol.MetricsPoint{BucketTS: ts, CPUPct: float64(i % 100)})
+		mb, sent := buf.NextBatch(connGen, ts+30)
+		if !sent || len(mb.Points) != 1 {
+			t.Fatalf("step %d: expected 1-point batch, got sent=%v len=%d", i, sent, len(mb.Points))
+		}
+		if i == 10 {
+			evictedSingleBatchID = mb.BatchID
+		}
+		latestBatchID = mb.BatchID
+
+		if buf.InFlightBatchCount() > DefaultMetricsBufferCapacity {
+			t.Fatalf("step %d: inFlight leaked beyond capacity (%d > %d)",
+				i, buf.InFlightBatchCount(), DefaultMetricsBufferCapacity)
+		}
+	}
+
+	if buf.Len() != DefaultMetricsBufferCapacity {
+		t.Fatalf("Len = %d, want %d", buf.Len(), DefaultMetricsBufferCapacity)
+	}
+	if buf.InFlightBatchCount() != DefaultMetricsBufferCapacity {
+		t.Fatalf("InFlightBatchCount = %d, want %d", buf.InFlightBatchCount(), DefaultMetricsBufferCapacity)
+	}
+
+	// Evicted batches must already be purged from inFlight (Ack returns 0), while resident batches still Ack cleanly.
+	if removed := buf.Ack(multiBatch.BatchID); removed != 0 {
+		t.Fatalf("expected 0 removed for fully evicted multi-point batch, got %d", removed)
+	}
+	if removed := buf.Ack(evictedSingleBatchID); removed != 0 {
+		t.Fatalf("expected 0 removed for evicted single-point batch, got %d", removed)
+	}
+	if removed := buf.Ack(latestBatchID); removed != 1 {
+		t.Fatalf("expected 1 removed for resident latest batch, got %d", removed)
+	}
+	if buf.Len() != DefaultMetricsBufferCapacity-1 || buf.InFlightBatchCount() != DefaultMetricsBufferCapacity-1 {
+		t.Fatalf("unexpected counts after resident Ack: Len=%d InFlight=%d", buf.Len(), buf.InFlightBatchCount())
+	}
+}
+
+func TestRingBufferRejectsStaleConnGenNextBatch(t *testing.T) {
+	t.Parallel()
+
+	buf := NewMetricsRingBuffer(DefaultMetricsBufferCapacity)
+	oldConnGen := buf.BeginConn()
+
+	baseTS := AlignBucket30s(1797700000)
+	buf.Push(protocol.MetricsPoint{BucketTS: baseTS, CPUPct: 25.0})
+	buf.Push(protocol.MetricsPoint{BucketTS: baseTS + 30, CPUPct: 35.0})
+
+	// Connection 1 disconnects and runs ResetInFlight() before a racing sampling goroutine
+	// holding oldConnGen reaches NextBatch.
+	afterResetGen := buf.ResetInFlight()
+	if afterResetGen == oldConnGen {
+		t.Fatalf("expected ResetInFlight to advance connGen, stayed %d", afterResetGen)
+	}
+
+	// Racing NextBatch call from the old connection generation (and zero generation) MUST be rejected
+	// without marking any buffered points as in-flight.
+	if _, ok := buf.NextBatch(oldConnGen, baseTS+60); ok {
+		t.Fatal("expected NextBatch with stale connGen to be rejected")
+	}
+	if _, ok := buf.NextBatch(0, baseTS+60); ok {
+		t.Fatal("expected NextBatch with zero connGen to be rejected")
+	}
+	if buf.InFlightBatchCount() != 0 {
+		t.Fatalf("stale NextBatch polluted inFlight: count=%d", buf.InFlightBatchCount())
+	}
+
+	// Connection 2 starts via BeginConn(); even an afterResetGen token from before BeginConn is rejected,
+	// and the active newConnGen receives all buffered points with zero gaps.
+	newConnGen := buf.BeginConn()
+	if _, ok := buf.NextBatch(afterResetGen, baseTS+60); ok {
+		t.Fatal("expected pre-BeginConn generation to be rejected once new connection begins")
+	}
+
+	batch, ok := buf.NextBatch(newConnGen, baseTS+60)
+	if !ok || len(batch.Points) != 2 {
+		t.Fatalf("expected new connection to receive all 2 points without gap, got ok=%v len=%d", ok, len(batch.Points))
+	}
+	if batch.Points[0].BucketTS != baseTS || batch.Points[1].BucketTS != baseTS+30 {
+		t.Fatalf("unexpected points on new connection: %+v", batch.Points)
 	}
 }
 
@@ -576,6 +682,90 @@ func TestAgentHTTP401TriggersAuthRejectionBackoff(t *testing.T) {
 	}
 	if !authRejected {
 		t.Fatalf("expected authRejected=true on HTTP 401, err=%v", runErr)
+	}
+}
+
+func TestCloseSuperseded4000Triggers30sBackoffFloorAndPrimeSkipsZeroDeltaSample(t *testing.T) {
+	t.Parallel()
+
+	// 1. Verify CollectInstantRealtime (used right after Prime() for initial hello->realtime)
+	// does not consume or overwrite Prime()'s cumulative CPU/network baseline.
+	currTime := time.Unix(1797800000, 0).UTC()
+	collector := newTestFixtureCollector(t, func() time.Time { return currTime })
+	collector.Prime()
+
+	// Advance /proc/stat right after Prime(), then call CollectInstantRealtime at +5ms:
+	// CollectInstantRealtime must return gauges without resetting prevCPU/prevRateAt, so the
+	// real 2s tick still computes the full delta from Prime().
+	writeFixtureFile(t, filepath.Join(collector.opts.ProcRoot, "stat"), "cpu  1200 0 200 9000 0 0 0 0 0 0\n")
+	currTime = currTime.Add(5 * time.Millisecond)
+	instant := collector.CollectInstantRealtime()
+	if instant.MemTotalBytes == 0 || instant.CPUPct != 0 {
+		t.Fatalf("unexpected instant snapshot: %+v", instant)
+	}
+
+	currTime = time.Unix(1797800002, 0).UTC()
+	firstTick := collector.CollectRealtime()
+	// Prime had total=10000, idle=8800; now total=10400, idle=9000 -> delta_total=400, delta_idle=200 -> 50.0%.
+	if firstTick.CPUPct != 50.0 {
+		t.Fatalf("expected first 2s tick CPUPct=50.0 from Prime baseline, got %.2f", firstTick.CPUPct)
+	}
+
+	// 2. Verify Close 4000 (superseded) from panel returns authRejected=true so backoff applies 30s floor.
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+		// Read hello, send welcome (which resets attempt=0), then close with 4000 superseded.
+		_, _, _ = ws.ReadMessage()
+		welcomeRaw, _ := protocol.MarshalEnvelope(protocol.TypeWelcome, 1797800002, protocol.WelcomePayload{
+			MachineID:  "m-1",
+			ServerTime: 1797800002,
+		})
+		_ = ws.WriteMessage(websocket.TextMessage, welcomeRaw)
+		_ = ws.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(protocol.CloseSuperseded, protocol.ReasonSuperseded),
+			time.Now().Add(time.Second),
+		)
+	}))
+	defer srv.Close()
+
+	cfg, err := LoadConfig(LoadOptions{
+		LookupEnv: func(k string) (string, bool) {
+			switch k {
+			case "NANAKO_SERVER_URL":
+				return srv.URL, true
+			case "NANAKO_AGENT_KEY":
+				return "nm_DuplicateKeyAcrossTwoMachines12345678", true
+			default:
+				return "", false
+			}
+		},
+		InsecureHTTPFlag:   true,
+		SkipDefaultEnvFile: true,
+	})
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+
+	bo := NewBackoff()
+	bo.RandFloat = func() float64 { return 0.5 }
+	ag := New(cfg, collector, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Backoff: bo,
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	authRejected, runErr := ag.runSingleSession(ctx)
+	if runErr == nil || !authRejected {
+		t.Fatalf("expected Close 4000 superseded to return authRejected=true, got authRejected=%v err=%v", authRejected, runErr)
+	}
+	if wait := bo.Next(authRejected); wait != 30*time.Second {
+		t.Fatalf("expected 30s backoff floor after Close 4000 superseded, got %v", wait)
 	}
 }
 
