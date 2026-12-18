@@ -27,9 +27,9 @@
 │   ├── version/                       # 面板与默认 Agent 版本号单一来源（默认 v0.1.0，支持编译期 -ldflags 覆盖）
 │   ├── protocol/                      # Agent 与面板共用的 WebSocket 协议消息类型与双端清洗截断规则
 │   ├── auth/                          # Nanako OAuth 登录、7 天会话与管理 API 鉴权/Origin 中间件
-│   ├── machines/                      # 机器管理 API、公开机器 API、Agent WebSocket 接入与浏览器实时推送
-│   ├── history/                       # 历史指标落库去重、5m/1h 降采样与补算、保留期自动清理、历史查询 API、每日备份与 seed
-│   ├── agent/                         # Agent 指标采集、60 分钟环形缓冲与 WebSocket 上报补传
+│   ├── machines/                      # 机器与 Ping 目标管理 API、公开机器 API、Agent WebSocket 接入与目标下发、浏览器实时推送
+│   ├── history/                       # 指标与 Ping 历史落库去重、5m/1h 降采样与补算、保留期自动清理、历史查询 API、每日备份与 seed
+│   ├── agent/                         # Agent 指标采集、ICMP/TCP 探测、60 分钟缓冲与 WebSocket 上报补传
 │   └── testutil/fakeoauth/            # //go:build testoauth 本地假 OAuth 测试服务
 ├── web/                               # React + Vite + TypeScript 前端工程，构建产物 dist/ 通过 embed.go 编入面板
 │   └── src/
@@ -122,6 +122,12 @@ curl -fsS http://127.0.0.1:8080/healthz
 | `NANAKO_INSECURE_HTTP`（或 `--insecure-http`） | 否 | `false` | **仅本地/CI 测试使用**。显式开启后才允许连接 `http://` / `ws://` 地址。 |
 | `--env-file <path>` | 否 | `/etc/nanako-monitor/agent.env`（环境变量未设置且文件存在时自动读取） | 指定环境配置文件路径。 |
 | `--version` | 否 | — | 打印 `nanako-agent` 版本号并退出。 |
+
+Agent 每秒探测一次每个 Ping 目标，超时 1 秒，每分钟上报一条汇总。发送 ICMP 需要 `root` 或 `CAP_NET_RAW`（安装脚本写入的服务以 `root` 运行）；缺少权限时日志会报 `cannot probe target`，该目标没有数据，不会被记成丢包。
+
+### Ping 目标
+
+面板在数据库首次初始化时预置 9 个三网目标（地址见 `docs/contracts/data-model.md` §4），之后可以在后台修改、停用或删除，重启不会重新添加。目标保存后立即下发给应用范围内的在线机器。删除目标会同时删除它的历史数据；数据很多时接口最多等待 10 秒，剩余部分在后台继续清理。
 
 ---
 
@@ -304,6 +310,8 @@ CGO_ENABLED=0 go build ./cmd/nanako-agent
   --targets 9 \
   --days 365
 ```
+
+`scripts/ci/test-agent-ping-netem.sh` 用 `tc netem` 验证真实 Agent 的丢包率与延迟（AC-33、AC-35、AC-36），需要 Linux、`root` 和一台已上线的本机 Agent；CI 的 Agent Install E2E 会自动运行它，用法见 `--help`。
 
 ### 前端开发
 

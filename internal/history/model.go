@@ -17,9 +17,8 @@ const (
 	Retention1hSec   int64 = 730 * 86400 // 63,072,000s (2 years) for metrics_1h & ping_1h
 	MaxFutureSkewSec int64 = 120         // agent-ws-protocol.md §5 item 3
 
-	MetaKeyRollup5m      = "rollup_5m_last_bucket_ts"
-	MetaKeyRollup1h      = "rollup_1h_last_bucket_ts"
-	MetaKeyPresetsSeeded = "presets_seeded"
+	MetaKeyRollup5m = "rollup_5m_last_bucket_ts"
+	MetaKeyRollup1h = "rollup_1h_last_bucket_ts"
 )
 
 // Supported HistoryRange query parameter values (openapi.yaml components.schemas.HistoryRange).

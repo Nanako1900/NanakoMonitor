@@ -22,7 +22,7 @@ func (s *Service) RegisterPublicRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/agent/ws", s.HandleAgentWS)
 }
 
-// RegisterAdminRoutes registers authenticated /api/v1/admin/* machine and WS endpoints
+// RegisterAdminRoutes registers authenticated /api/v1/admin/* machine, Ping target and WS endpoints
 // onto the RequireAdmin-protected adminMux via server.WithAdminRoutes.
 func (s *Service) RegisterAdminRoutes(adminMux *http.ServeMux, _ *auth.Service) {
 	adminMux.HandleFunc("GET /api/v1/admin/machines", s.HandleListAdminMachines)
@@ -32,6 +32,10 @@ func (s *Service) RegisterAdminRoutes(adminMux *http.ServeMux, _ *auth.Service) 
 	adminMux.HandleFunc("PATCH /api/v1/admin/machines/{machine_id}", s.HandleUpdateMachine)
 	adminMux.HandleFunc("DELETE /api/v1/admin/machines/{machine_id}", s.HandleDeleteMachine)
 	adminMux.HandleFunc("POST /api/v1/admin/machines/{machine_id}/regenerate-key", s.HandleRegenerateMachineKey)
+	adminMux.HandleFunc("GET /api/v1/admin/ping-targets", s.HandleListPingTargets)
+	adminMux.HandleFunc("POST /api/v1/admin/ping-targets", s.HandleCreatePingTarget)
+	adminMux.HandleFunc("PATCH /api/v1/admin/ping-targets/{target_id}", s.HandleUpdatePingTarget)
+	adminMux.HandleFunc("DELETE /api/v1/admin/ping-targets/{target_id}", s.HandleDeletePingTarget)
 	adminMux.HandleFunc("GET /api/v1/admin/ws", s.HandleAdminWS)
 }
 

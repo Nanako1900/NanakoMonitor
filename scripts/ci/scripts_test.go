@@ -22,6 +22,7 @@ func TestCIScriptsExecutableAndSyntax(t *testing.T) {
 		"./build-agent-release.sh",
 		"./publish-agent-release.sh",
 		"./test-agent-install-e2e.sh",
+		"./test-agent-ping-netem.sh",
 	}
 
 	for _, script := range scripts {
@@ -54,6 +55,7 @@ func TestCIScriptsHelpFlag(t *testing.T) {
 		{script: "./build-agent-release.sh", expectedText: "--version"},
 		{script: "./publish-agent-release.sh", expectedText: "--tag"},
 		{script: "./test-agent-install-e2e.sh", expectedText: "--release-port"},
+		{script: "./test-agent-ping-netem.sh", expectedText: "--minutes"},
 	}
 
 	for _, tc := range cases {
@@ -154,6 +156,21 @@ func TestCIScriptsInputValidationFailures(t *testing.T) {
 			name:   "e2e unknown option",
 			script: "./test-agent-install-e2e.sh",
 			args:   []string{"--not-a-flag"},
+		},
+		{
+			name:   "netem missing options",
+			script: "./test-agent-ping-netem.sh",
+			args:   nil,
+		},
+		{
+			name:   "netem minutes out of range",
+			script: "./test-agent-ping-netem.sh",
+			args:   []string{"--panel-url", "http://127.0.0.1", "--session-file", "f", "--machine-id", "m", "--minutes", "31"},
+		},
+		{
+			name:   "netem unknown option",
+			script: "./test-agent-ping-netem.sh",
+			args:   []string{"--bogus"},
 		},
 	}
 

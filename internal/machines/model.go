@@ -127,6 +127,11 @@ type AdminPingTarget struct {
 	UpdatedAt  string   `json:"updated_at"`
 }
 
+// AdminPingTargetListResponse matches components.schemas.AdminPingTargetListResponse.
+type AdminPingTargetListResponse struct {
+	Targets []AdminPingTarget `json:"targets"`
+}
+
 // AdminMachineDetailResponse matches components.schemas.AdminMachineDetailResponse.
 type AdminMachineDetailResponse struct {
 	ServerTime  string            `json:"server_time"`
@@ -198,10 +203,15 @@ func HashAgentKey(rawKey string) string {
 
 // ValidateMachineName trims outer whitespace and validates 1..50 Unicode runes (AC-10).
 func ValidateMachineName(raw string) (string, error) {
+	return validateDisplayName(raw, "机器名称")
+}
+
+// validateDisplayName applies the shared 1..50 rune name rule; label names the field in error messages.
+func validateDisplayName(raw, label string) (string, error) {
 	if !utf8.ValidString(raw) {
 		return "", &ValidationError{
 			Field:   "name",
-			Message: "机器名称包含无效的 UTF-8 字符",
+			Message: label + "包含无效的 UTF-8 字符",
 		}
 	}
 	trimmed := strings.TrimSpace(raw)
@@ -209,7 +219,7 @@ func ValidateMachineName(raw string) (string, error) {
 		if r < 0x20 || r == 0x7f {
 			return "", &ValidationError{
 				Field:   "name",
-				Message: "机器名称不能包含控制字符",
+				Message: label + "不能包含控制字符",
 			}
 		}
 	}
@@ -217,7 +227,7 @@ func ValidateMachineName(raw string) (string, error) {
 	if n < 1 || n > maxMachineNameRunes {
 		return "", &ValidationError{
 			Field:   "name",
-			Message: "机器名称长度必须在 1 到 50 个字符之间",
+			Message: label + "长度必须在 1 到 50 个字符之间",
 		}
 	}
 	return trimmed, nil

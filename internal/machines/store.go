@@ -180,23 +180,29 @@ func (s *Service) queryMachineByKeyHash(ctx context.Context, keyHash string) (ma
 	return r, nil
 }
 
-// queryEffectivePublicPingTargets returns enabled, non-deleting Ping targets covering machineID,
-// ordered by sort_order ASC, created_at ASC, id ASC (openapi.yaml getPublicMachine, AC-37, AC-40).
-func (s *Service) queryEffectivePublicPingTargets(ctx context.Context, machineID string) ([]PublicPingTarget, error) {
-	rows, err := s.store.Reader.QueryContext(
-		ctx,
-		`SELECT pt.id, pt.name, pt.type, pt.sort_order
-		 FROM ping_targets pt
-		 WHERE pt.deleting = 0
-		   AND pt.enabled = 1
-		   AND (
-		       pt.scope = 'all'
-		       OR EXISTS (
-		           SELECT 1 FROM ping_target_machines ptm
-		           WHERE ptm.target_id = pt.id AND ptm.machine_id = ?
-		       )
-		   )
-		 ORDER BY pt.sort_order ASC, pt.created_at ASC, pt.id ASC`,
+// effectiveTargetWhere selects the targets that apply to one machine: not deleted, enabled, and covering
+// it by scope (openapi.yaml getPublicMachine). It takes the machine ID as its only argument.
+const effectiveTargetWhere = `pt.enabled = 1
+	AND (
+	    pt.scope = 'all'
+	    OR EXISTS (
+	        SELECT 1 FROM ping_target_machines ptm
+	        WHERE ptm.target_id = pt.id AND ptm.machine_id = ?
+	    )
+	)`
+
+const orderTargets = " ORDER BY pt.sort_order ASC, pt.created_at ASC, pt.id ASC"
+
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// QueryEffectivePublicPingTargets returns the targets that apply to machineID without their addresses
+// (AC-37, AC-40).
+func QueryEffectivePublicPingTargets(ctx context.Context, q queryer, machineID string) ([]PublicPingTarget, error) {
+	rows, err := q.QueryContext(ctx,
+		"SELECT pt.id, pt.name, pt.type, pt.sort_order FROM ping_targets pt WHERE pt.deleting = 0 AND "+
+			effectiveTargetWhere+orderTargets,
 		machineID,
 	)
 	if err != nil {
@@ -218,24 +224,13 @@ func (s *Service) queryEffectivePublicPingTargets(ctx context.Context, machineID
 	return out, nil
 }
 
-// queryEffectiveAdminPingTargets returns full configuration of enabled, non-deleting Ping targets
-// covering machineID, ordered by sort_order ASC, created_at ASC, id ASC (openapi.yaml getAdminMachine).
-func (s *Service) queryEffectiveAdminPingTargets(ctx context.Context, machineID string) ([]AdminPingTarget, error) {
-	rows, err := s.store.Reader.QueryContext(
-		ctx,
+// queryAdminPingTargets returns the full configuration of the non-deleting targets matching where.
+// machine_ids never includes a machine that is being deleted.
+func queryAdminPingTargets(ctx context.Context, q queryer, where string, args ...any) ([]AdminPingTarget, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT pt.id, pt.name, pt.type, pt.address, pt.port, pt.enabled, pt.scope, pt.sort_order, pt.created_at, pt.updated_at
-		 FROM ping_targets pt
-		 WHERE pt.deleting = 0
-		   AND pt.enabled = 1
-		   AND (
-		       pt.scope = 'all'
-		       OR EXISTS (
-		           SELECT 1 FROM ping_target_machines ptm
-		           WHERE ptm.target_id = pt.id AND ptm.machine_id = ?
-		       )
-		   )
-		 ORDER BY pt.sort_order ASC, pt.created_at ASC, pt.id ASC`,
-		machineID,
+		 FROM ping_targets pt WHERE pt.deleting = 0 AND `+where+orderTargets,
+		args...,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("query admin ping targets: %w", err)
@@ -243,81 +238,63 @@ func (s *Service) queryEffectiveAdminPingTargets(ctx context.Context, machineID 
 	defer func() { _ = rows.Close() }()
 
 	out := make([]AdminPingTarget, 0)
-	var selectedIdx []int
+	index := make(map[string]int)
 	for rows.Next() {
-		var t AdminPingTarget
-		var port sql.NullInt64
-		var enabledInt int
+		t := AdminPingTarget{MachineIDs: []string{}}
 		var createdAt, updatedAt int64
-		if err := rows.Scan(&t.ID, &t.Name, &t.Type, &t.Address, &port, &enabledInt, &t.Scope, &t.SortOrder, &createdAt, &updatedAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.Name, &t.Type, &t.Address, &t.Port, &t.Enabled, &t.Scope, &t.SortOrder, &createdAt, &updatedAt); err != nil {
 			return nil, fmt.Errorf("scan admin ping target: %w", err)
 		}
-		if port.Valid {
-			p := int(port.Int64)
-			t.Port = &p
-		}
-		t.Enabled = enabledInt != 0
-		t.MachineIDs = []string{}
 		t.CreatedAt = formatRFC3339(createdAt)
 		t.UpdatedAt = formatRFC3339(updatedAt)
-		if t.Scope == "selected" {
-			selectedIdx = append(selectedIdx, len(out))
-		}
+		index[t.ID] = len(out)
 		out = append(out, t)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate admin ping targets: %w", err)
 	}
+	_ = rows.Close()
 
-	for _, idx := range selectedIdx {
-		mRows, err := s.store.Reader.QueryContext(
-			ctx,
-			`SELECT ptm.machine_id
-			 FROM ping_target_machines ptm
-			 JOIN machines m ON m.id = ptm.machine_id
-			 WHERE ptm.target_id = ? AND m.deleting = 0
-			 ORDER BY m.sort_order ASC, m.created_at ASC, m.id ASC`,
-			out[idx].ID,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("query target machine_ids: %w", err)
-		}
-		ids := make([]string, 0)
-		for mRows.Next() {
-			var mid string
-			if scanErr := mRows.Scan(&mid); scanErr != nil {
-				_ = mRows.Close()
-				return nil, fmt.Errorf("scan target machine_id: %w", scanErr)
-			}
-			ids = append(ids, mid)
-		}
-		if err := mRows.Err(); err != nil {
-			_ = mRows.Close()
-			return nil, fmt.Errorf("iterate target machine_ids: %w", err)
-		}
-		_ = mRows.Close()
-		out[idx].MachineIDs = ids
+	mRows, err := q.QueryContext(ctx,
+		`SELECT ptm.target_id, ptm.machine_id
+		 FROM ping_target_machines ptm
+		 JOIN machines m ON m.id = ptm.machine_id
+		 WHERE m.deleting = 0
+		 ORDER BY m.sort_order ASC, m.created_at ASC, m.id ASC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query target machine_ids: %w", err)
 	}
+	defer func() { _ = mRows.Close() }()
+	for mRows.Next() {
+		var tid, mid string
+		if err := mRows.Scan(&tid, &mid); err != nil {
+			return nil, fmt.Errorf("scan target machine_id: %w", err)
+		}
+		if i, ok := index[tid]; ok {
+			out[i].MachineIDs = append(out[i].MachineIDs, mid)
+		}
+	}
+	return out, mRows.Err()
+}
 
-	return out, nil
+func queryAdminPingTarget(ctx context.Context, q queryer, id string) (AdminPingTarget, error) {
+	targets, err := queryAdminPingTargets(ctx, q, "pt.id = ?", id)
+	if err != nil {
+		return AdminPingTarget{}, err
+	}
+	if len(targets) == 0 {
+		return AdminPingTarget{}, ErrTargetNotFound
+	}
+	return targets[0], nil
 }
 
 // queryEffectiveAgentPingTargets returns the minimal protocol.PingTarget list pushed to Agent via targets_sync (AC-44).
 func (s *Service) queryEffectiveAgentPingTargets(ctx context.Context, machineID string) ([]protocol.PingTarget, error) {
 	rows, err := s.store.Reader.QueryContext(
 		ctx,
-		`SELECT pt.id, pt.type, pt.address, pt.port
-		 FROM ping_targets pt
-		 WHERE pt.deleting = 0
-		   AND pt.enabled = 1
-		   AND (
-		       pt.scope = 'all'
-		       OR EXISTS (
-		           SELECT 1 FROM ping_target_machines ptm
-		           WHERE ptm.target_id = pt.id AND ptm.machine_id = ?
-		       )
-		   )
-		 ORDER BY pt.sort_order ASC, pt.created_at ASC, pt.id ASC`,
+		"SELECT pt.id, pt.type, pt.address, pt.port FROM ping_targets pt WHERE pt.deleting = 0 AND "+
+			effectiveTargetWhere+orderTargets,
 		machineID,
 	)
 	if err != nil {

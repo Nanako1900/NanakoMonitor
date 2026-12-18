@@ -38,7 +38,7 @@ type bucketRange struct {
 	maxBucket int64
 }
 
-// Service manages metrics_batch persistence, 5m/1h rollups, retention cleanup,
+// Service manages metrics_batch and ping_batch persistence, 5m/1h rollups, retention cleanup,
 // history HTTP queries, and daily SQLite snapshots.
 //
 // CONCURRENCY INVARIANT: Service never acquires or interacts with machines.Service.keyMu.

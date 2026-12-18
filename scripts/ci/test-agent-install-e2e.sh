@@ -612,6 +612,10 @@ PY
 
 poll_machine_state "true" "$VERSION" "45"
 
+# 借用已安装并在线的真实 Agent 验证 Ping 探测(AC-33、AC-35、AC-36)
+run_as_root env CI="${CI:-}" "$REPO_ROOT/scripts/ci/test-agent-ping-netem.sh" \
+  --panel-url "$PANEL_URL" --session-file "$SESSION_FILE" --machine-id "$MACHINE_ID"
+
 echo "==> [5/6] In-place key-less upgrade & idempotent reinstall (${VERSION} -> ${UPGRADE_VERSION}, AC-16)"
 run_as_root sh -s -- \
   --version "$UPGRADE_VERSION" \
@@ -654,4 +658,4 @@ fi
 poll_machine_state "false" "$UPGRADE_VERSION" "50"
 
 rm -f "$SESSION_FILE" "$KEY_FILE"
-echo "==> Agent Install E2E PASSED (AC-11, AC-16, AC-17, AC-18, AC-19, AC-45)"
+echo "==> Agent Install E2E PASSED (AC-11, AC-16, AC-17, AC-18, AC-19, AC-33, AC-35, AC-36, AC-45)"

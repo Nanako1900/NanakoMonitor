@@ -7,11 +7,12 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 )
 
-// CatchUpRollup advances 5m and 1h metric aggregations from their persisted system_meta watermarks
+// CatchUpRollup advances 5m and 1h metric and ping aggregations from their persisted system_meta watermarks
 // up through the latest closed buckets at now (docs/contracts/data-model.md §3.2, ADR-0002 §3, AC-26, AC-27).
 //
 // 5m catch-up always executes before 1h catch-up so newly closed 5m buckets are populated in metrics_5m
@@ -46,7 +47,7 @@ func (s *Service) catchUpTier5mLocked(ctx context.Context, nowUnix int64) error 
 		s.watermark5m.Store(wm)
 		startBucket = AlignBucket(wm, Step5m) + Step5m
 	} else {
-		minTS, hasRows, minErr := s.findMinBucketTS(ctx, "metrics_30s")
+		minTS, hasRows, minErr := s.findMinBucketTS(ctx, "metrics_30s", "ping_1m")
 		if minErr != nil {
 			return minErr
 		}
@@ -61,7 +62,7 @@ func (s *Service) catchUpTier5mLocked(ctx context.Context, nowUnix int64) error 
 		return nil
 	}
 
-	nonEmpty, err := s.findNonEmptyAlignedBuckets(ctx, "metrics_30s", Step5m, startBucket, latestClosed+Step5m)
+	nonEmpty, err := s.findNonEmptyAlignedBuckets(ctx, Step5m, startBucket, latestClosed+Step5m, "metrics_30s", "ping_1m")
 	if err != nil {
 		return err
 	}
@@ -99,7 +100,7 @@ func (s *Service) catchUpTier1hLocked(ctx context.Context, nowUnix int64) error 
 		s.watermark1h.Store(wm)
 		startBucket = AlignBucket(wm, Step1h) + Step1h
 	} else {
-		minTS, hasRows, minErr := s.findMinBucketTS(ctx, "metrics_5m")
+		minTS, hasRows, minErr := s.findMinBucketTS(ctx, "metrics_5m", "ping_5m")
 		if minErr != nil {
 			return minErr
 		}
@@ -114,7 +115,7 @@ func (s *Service) catchUpTier1hLocked(ctx context.Context, nowUnix int64) error 
 		return nil
 	}
 
-	nonEmpty, err := s.findNonEmptyAlignedBuckets(ctx, "metrics_5m", Step1h, startBucket, latestClosed+Step1h)
+	nonEmpty, err := s.findNonEmptyAlignedBuckets(ctx, Step1h, startBucket, latestClosed+Step1h, "metrics_5m", "ping_5m")
 	if err != nil {
 		return err
 	}
@@ -135,63 +136,75 @@ func (s *Service) catchUpTier1hLocked(ctx context.Context, nowUnix int64) error 
 	return nil
 }
 
-// findMinBucketTS finds the global minimum bucket_ts across all non-deleting machines using
-// O(M log N) leftmost B-Tree leaf lookups on PRIMARY KEY (machine_id, bucket_ts).
-func (s *Service) findMinBucketTS(ctx context.Context, table string) (int64, bool, error) {
+// findMinBucketTS finds the minimum bucket_ts in the given tables across all non-deleting machines using
+// leftmost B-Tree leaf lookups on the primary-key prefix.
+func (s *Service) findMinBucketTS(ctx context.Context, tables ...string) (int64, bool, error) {
 	machineIDs, err := s.listActiveMachineIDs(ctx)
 	if err != nil {
 		return 0, false, err
 	}
-	query := fmt.Sprintf("SELECT MIN(bucket_ts) FROM %s WHERE machine_id = ?", table)
 	var globalMin int64
 	found := false
-	for _, mid := range machineIDs {
-		var v sql.NullInt64
-		if err := s.store.Reader.QueryRowContext(ctx, query, mid).Scan(&v); err != nil {
-			return 0, false, fmt.Errorf("query min bucket_ts from %s: %w", table, err)
+	for _, table := range tables {
+		query := fmt.Sprintf("SELECT MIN(bucket_ts) FROM %s WHERE machine_id = ?", table)
+		if isPingTable(table) {
+			query = fmt.Sprintf(
+				`SELECT MIN((SELECT MIN(p.bucket_ts) FROM %s p WHERE p.machine_id = ? AND p.target_id = pt.id))
+				 FROM ping_targets pt`, table)
 		}
-		if v.Valid && (!found || v.Int64 < globalMin) {
-			globalMin = v.Int64
-			found = true
+		for _, mid := range machineIDs {
+			var v sql.NullInt64
+			if err := s.store.Reader.QueryRowContext(ctx, query, mid).Scan(&v); err != nil {
+				return 0, false, fmt.Errorf("query min bucket_ts from %s: %w", table, err)
+			}
+			if v.Valid && (!found || v.Int64 < globalMin) {
+				globalMin = v.Int64
+				found = true
+			}
 		}
 	}
 	return globalMin, found, nil
 }
 
-// findNonEmptyAlignedBuckets returns sorted distinct aligned bucket starts in [fromTS, toTSExclusive)
-// across all non-deleting machines using primary-key prefix range scans per machine.
-func (s *Service) findNonEmptyAlignedBuckets(ctx context.Context, table string, stepSec, fromTS, toTSExclusive int64) ([]int64, error) {
+func isPingTable(table string) bool { return strings.HasPrefix(table, "ping_") }
+
+// findNonEmptyAlignedBuckets returns sorted distinct aligned bucket starts in [fromTS, toTSExclusive) that
+// have rows in any of the given tables, using primary-key prefix range scans per non-deleting machine.
+func (s *Service) findNonEmptyAlignedBuckets(ctx context.Context, stepSec, fromTS, toTSExclusive int64, tables ...string) ([]int64, error) {
 	machineIDs, err := s.listActiveMachineIDs(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if len(machineIDs) == 0 {
-		return nil, nil
-	}
 
-	query := fmt.Sprintf(
-		"SELECT DISTINCT (bucket_ts / %d) * %d FROM %s WHERE machine_id = ? AND bucket_ts >= ? AND bucket_ts < ?",
-		stepSec, stepSec, table,
-	)
 	bucketSet := make(map[int64]struct{})
-	for _, mid := range machineIDs {
-		rows, qErr := s.store.Reader.QueryContext(ctx, query, mid, fromTS, toTSExclusive)
-		if qErr != nil {
-			return nil, fmt.Errorf("scan non-empty buckets in %s: %w", table, qErr)
+	for _, table := range tables {
+		from := table + " t WHERE"
+		if isPingTable(table) {
+			from = "ping_targets pt CROSS JOIN " + table + " t WHERE t.target_id = pt.id AND"
 		}
-		for rows.Next() {
-			var b int64
-			if sErr := rows.Scan(&b); sErr != nil {
-				_ = rows.Close()
-				return nil, fmt.Errorf("scan aligned bucket in %s: %w", table, sErr)
+		query := fmt.Sprintf(
+			"SELECT DISTINCT (t.bucket_ts / %d) * %d FROM %s t.machine_id = ? AND t.bucket_ts >= ? AND t.bucket_ts < ?",
+			stepSec, stepSec, from,
+		)
+		for _, mid := range machineIDs {
+			rows, qErr := s.store.Reader.QueryContext(ctx, query, mid, fromTS, toTSExclusive)
+			if qErr != nil {
+				return nil, fmt.Errorf("scan non-empty buckets in %s: %w", table, qErr)
 			}
-			bucketSet[b] = struct{}{}
-		}
-		if rErr := rows.Err(); rErr != nil {
+			for rows.Next() {
+				var b int64
+				if sErr := rows.Scan(&b); sErr != nil {
+					_ = rows.Close()
+					return nil, fmt.Errorf("scan aligned bucket in %s: %w", table, sErr)
+				}
+				bucketSet[b] = struct{}{}
+			}
+			if rErr := rows.Err(); rErr != nil {
+				_ = rows.Close()
+				return nil, rErr
+			}
 			_ = rows.Close()
-			return nil, rErr
 		}
-		_ = rows.Close()
 	}
 
 	if len(bucketSet) == 0 {
@@ -249,7 +262,8 @@ const upsertMetrics5mColumnsAndConflict = `
 `
 
 // rollupSingle5mBucketTx aggregates [bucketTS, bucketTS+300) from metrics_30s into metrics_5m
-// across all non-deleting machines and atomically advances rollup_5m_last_bucket_ts in one write transaction.
+// (and ping_1m into ping_5m) across all non-deleting machines and atomically advances
+// rollup_5m_last_bucket_ts in one write transaction.
 func (s *Service) rollupSingle5mBucketTx(ctx context.Context, bucketTS, updatedAt int64) error {
 	tx, err := s.store.Writer.BeginTx(ctx, nil)
 	if err != nil {
@@ -307,6 +321,11 @@ func (s *Service) rollupSingle5mBucketTx(ctx context.Context, bucketTS, updatedA
 		return fmt.Errorf("rollup metrics_5m bucket %d: %w", bucketTS, err)
 	}
 
+	if err := rollupPing(ctx, tx, "ping_1m", "ping_5m", Step5m, "", bucketTS, bucketTS+Step5m); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+
 	if err := upsertMetaTx(ctx, tx, MetaKeyRollup5m, strconv.FormatInt(bucketTS, 10), updatedAt); err != nil {
 		_ = tx.Rollback()
 		return err
@@ -319,7 +338,8 @@ func (s *Service) rollupSingle5mBucketTx(ctx context.Context, bucketTS, updatedA
 }
 
 // rollupSingle1hBucketTx aggregates [bucketTS, bucketTS+3600) from metrics_5m into metrics_1h
-// weighted by sample_count (data-model.md §3.2 item 2) and atomically advances rollup_1h_last_bucket_ts.
+// weighted by sample_count (data-model.md §3.2 item 2), and ping_5m into ping_1h, and atomically advances
+// rollup_1h_last_bucket_ts.
 func (s *Service) rollupSingle1hBucketTx(ctx context.Context, bucketTS, updatedAt int64) error {
 	tx, err := s.store.Writer.BeginTx(ctx, nil)
 	if err != nil {
@@ -375,6 +395,11 @@ func (s *Service) rollupSingle1hBucketTx(ctx context.Context, bucketTS, updatedA
 	if _, err := tx.ExecContext(ctx, query, bucketTS, bucketTS, bucketTS+Step1h); err != nil {
 		_ = tx.Rollback()
 		return fmt.Errorf("rollup metrics_1h bucket %d: %w", bucketTS, err)
+	}
+
+	if err := rollupPing(ctx, tx, "ping_5m", "ping_1h", Step1h, "", bucketTS, bucketTS+Step1h); err != nil {
+		_ = tx.Rollback()
+		return err
 	}
 
 	if err := upsertMetaTx(ctx, tx, MetaKeyRollup1h, strconv.FormatInt(bucketTS, 10), updatedAt); err != nil {
@@ -462,7 +487,7 @@ func (s *Service) getOrLoadWatermark(ctx context.Context, key string, slot *atom
 }
 
 // FlushBackfillRollups drains all queued dirty 5m and 1h bucket ranges and idempotently recalculates
-// metrics_5m followed by metrics_1h (data-model.md §3.2 item 4).
+// metrics_5m/ping_5m followed by metrics_1h/ping_1h (data-model.md §3.2 item 4).
 func (s *Service) FlushBackfillRollups(ctx context.Context) error {
 	s.recalcExecMu.Lock()
 	defer s.recalcExecMu.Unlock()
@@ -568,7 +593,7 @@ func (s *Service) recalcMachine5mRange(ctx context.Context, machineID string, mi
 	if err != nil {
 		return fmt.Errorf("recalculate metrics_5m [%d..%d] for %s: %w", minBucket5m, maxBucket5m, machineID, err)
 	}
-	return nil
+	return rollupPing(ctx, s.store.Writer, "ping_1m", "ping_5m", Step5m, machineID, minBucket5m, maxBucket5m+Step5m)
 }
 
 func (s *Service) recalcMachine1hRange(ctx context.Context, machineID string, minBucket1h, maxBucket1h int64) error {
@@ -623,7 +648,7 @@ func (s *Service) recalcMachine1hRange(ctx context.Context, machineID string, mi
 	if err != nil {
 		return fmt.Errorf("recalculate metrics_1h [%d..%d] for %s: %w", minBucket1h, maxBucket1h, machineID, err)
 	}
-	return nil
+	return rollupPing(ctx, s.store.Writer, "ping_5m", "ping_1h", Step1h, machineID, minBucket1h, maxBucket1h+Step1h)
 }
 
 func (s *Service) readMetaInt64(ctx context.Context, key string) (int64, bool, error) {

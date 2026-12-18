@@ -50,27 +50,6 @@ type SeedResult struct {
 	Elapsed         time.Duration
 }
 
-type presetPingTarget struct {
-	SortOrder int
-	Name      string
-	Type      string
-	Address   string
-	Port      *int
-}
-
-// Default 9 three-ISP preset Ping targets from docs/contracts/data-model.md §4.
-var canonicalPresetTargets = []presetPingTarget{
-	{SortOrder: 1, Name: "北京电信", Type: "icmp", Address: "106.37.71.253"},
-	{SortOrder: 2, Name: "北京联通", Type: "icmp", Address: "123.125.81.6"},
-	{SortOrder: 3, Name: "北京移动", Type: "icmp", Address: "221.179.155.161"},
-	{SortOrder: 4, Name: "上海电信", Type: "icmp", Address: "202.96.209.133"},
-	{SortOrder: 5, Name: "上海联通", Type: "icmp", Address: "210.22.97.1"},
-	{SortOrder: 6, Name: "上海移动", Type: "icmp", Address: "211.136.112.200"},
-	{SortOrder: 7, Name: "广州电信", Type: "icmp", Address: "202.96.128.86"},
-	{SortOrder: 8, Name: "广州联通", Type: "icmp", Address: "210.21.196.6"},
-	{SortOrder: 9, Name: "广州移动", Type: "icmp", Address: "211.136.192.6"},
-}
-
 // RunSeed populates a SQLite database at opts.DBPath with realistic simulated machines,
 // ping targets, 3-tier metrics history, and 3-tier ping history matching production retention windows.
 func RunSeed(ctx context.Context, opts SeedOptions, out io.Writer) (SeedResult, error) {
@@ -360,32 +339,24 @@ func seedTargets(ctx context.Context, writer *sql.DB, count int, now time.Time, 
 
 	for i, id := range newIDs {
 		idx := startIdx + i
-		var p presetPingTarget
-		if idx < len(canonicalPresetTargets) {
-			p = canonicalPresetTargets[idx]
-		} else {
-			port := 443
-			p = presetPingTarget{
-				SortOrder: idx + 1,
-				Name:      fmt.Sprintf("模拟目标-%02d", idx+1),
-				Type:      "tcp",
-				Address:   fmt.Sprintf("203.0.113.%d", (idx%250)+1),
-				Port:      &port,
-			}
+		name, typ, address, port := fmt.Sprintf("模拟目标-%02d", idx+1), "tcp", fmt.Sprintf("203.0.113.%d", (idx%250)+1), any(443)
+		if idx < len(machines.PresetPingTargets) {
+			p := machines.PresetPingTargets[idx]
+			name, typ, address, port = p.Name, "icmp", p.Address, nil
 		}
-		if _, err := stmt.ExecContext(ctx, id, p.Name, p.Type, p.Address, p.Port, p.SortOrder, nowUnix, nowUnix); err != nil {
+		if _, err := stmt.ExecContext(ctx, id, name, typ, address, port, idx+1, nowUnix, nowUnix); err != nil {
 			_ = tx.Rollback()
 			return nil, fmt.Errorf("insert seeded ping_target %d: %w", idx+1, err)
 		}
 	}
 
-	if startIdx == 0 && count >= len(canonicalPresetTargets) {
+	if startIdx == 0 && count >= len(machines.PresetPingTargets) {
 		if _, err := tx.ExecContext(
 			ctx,
 			`INSERT INTO system_meta (key, value, updated_at)
 			 VALUES (?, '1', ?)
 			 ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = excluded.updated_at`,
-			MetaKeyPresetsSeeded, nowUnix,
+			machines.MetaKeyPresetsSeeded, nowUnix,
 		); err != nil {
 			_ = tx.Rollback()
 			return nil, fmt.Errorf("mark presets_seeded: %w", err)
