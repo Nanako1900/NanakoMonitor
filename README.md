@@ -24,7 +24,7 @@
 │   │   └── migrations/
 │   │       └── 001_initial_schema.sql # 全部 12 张表与索引定义（对齐 docs/contracts/data-model.md §2）
 │   ├── server/                        # HTTP 路由、/healthz 与嵌入式前端静态资源分发
-│   ├── version/                       # 编译期注入版本号（默认 v0.1.0）
+│   ├── version/                       # 面板与默认 Agent 版本号单一来源（默认 v0.1.0，支持编译期 -ldflags 覆盖）
 │   ├── protocol/                      # Agent 与面板共用的 WebSocket 协议消息类型与双端清洗截断规则
 │   ├── auth/                          # Nanako OAuth 登录、7 天会话与管理 API 鉴权/Origin 中间件
 │   ├── machines/                      # 机器管理 API、公开机器 API、Agent WebSocket 接入与浏览器实时推送
@@ -39,7 +39,7 @@
 │       ├── components/、lib/、pages/  # 通用组件与页面框架、工具函数、公开页面
 │       ├── admin/                     # 管理后台页面
 │       └── mocks/                     # 按契约写的模拟后端，仅用于开发与测试，不进入生产构建
-├── scripts/                           # [待 NNK-16 添加] install.sh / uninstall.sh 与 systemd 单元模板
+├── scripts/                           # Agent 安装/卸载脚本（install.sh、uninstall.sh）、systemd 单元与 CI 发布/端到端脚本
 └── docs/
     ├── PRD.md                         # 产品需求与验收标准（AC-1 至 AC-52）
     ├── ui-spec.md                     # 第一期公开页面与管理后台界面规格
@@ -170,7 +170,57 @@ go run ./cmd/nanako-server
 
 ## 安装与卸载
 
-> 待 `NNK-16` 补充被监控 Linux 机器的一键安装、原地升级与卸载命令说明。
+### 支持环境
+
+- **操作系统与架构**：Linux（`x86_64` / `amd64` 或 `aarch64` / `arm64`），使用 `systemd` 管理服务（如 Debian 12、Ubuntu 24.04）。
+- **运行要求**：以 `root` 用户执行（命令不带 `sudo`，脚本自身校验 `root` 权限）；系统已安装 `curl` 与 `sha256sum`（`coreutils`），且可访问 GitHub 与面板的 `https://` 地址。
+
+### 1. 首次安装（新建机器 / 重新生成 Key）
+
+在管理后台（`/admin`）新建机器（或对已有机器执行「重新生成 Key」），复制后台生成的一键安装命令，在被监控机器上以 `root` 执行：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Nanako1900/NanakoMonitor/v0.1.0/scripts/install.sh | sh -s -- \
+  --server https://monitor.example.com \
+  --key <后台一次性生成的 Agent Key> \
+  --version v0.1.0
+```
+
+- 脚本默认强制校验 `https://` 地址（拒绝 `http://`，本地或 CI 测试需显式附加 `--insecure-http` 与 `--release-base-url <url>`）。
+- 脚本从对应版本的 GitHub Release 下载 `nanako-agent-linux-<amd64|arm64>` 与 `checksums.txt`，SHA256 校验不一致时立即中止安装，不会写入任何系统文件或启动服务。
+- 安装完成后自动启用开机自启并启动 `nanako-agent.service`，2 分钟内机器在面板上线。
+
+### 2. 原地升级与幂等重装
+
+已安装 Agent 的机器升级到新版本（例如 `v0.2.0`）时无需再次传入明文 Key，脚本会自动读取并复用本机 `/etc/nanako-monitor/agent.env` 中的配置，原子替换二进制并平滑重启服务（仍指向同一台机器，历史数据保留）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Nanako1900/NanakoMonitor/v0.2.0/scripts/install.sh | sh -s -- --version v0.2.0
+```
+
+*(也可直接执行携带完整 `--server`、`--key`、`--version` 的安装命令进行重装或轮换 Key 后重装。)*
+
+### 3. 卸载 Agent
+
+在被监控机器上以 `root` 执行卸载命令（也可从管理后台机器列表复制）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Nanako1900/NanakoMonitor/v0.1.0/scripts/uninstall.sh | sh
+```
+
+- 卸载脚本会停止并禁用 `nanako-agent.service`，删除 `/etc/systemd/system/nanako-agent.service`、`/usr/local/bin/nanako-agent` 以及 `/etc/nanako-monitor/` 配置目录（含 `agent.env`）。
+- 连接断开 30 秒后面板会将该机器显示为离线，**不会自动删除该机器及其历史数据**；如需连同历史数据彻底移除，请在管理后台删除该机器。
+
+### 4. 被监控机器文件布局与版本发布
+
+| 用途 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| Agent 二进制 | `/usr/local/bin/nanako-agent` | `0755` (`root:root`) | `CGO_ENABLED=0` 静态编译二进制 |
+| 配置目录 | `/etc/nanako-monitor/` | `0700` (`root:root`) | 仅 `root` 可访问 |
+| 环境配置文件 | `/etc/nanako-monitor/agent.env` | `0600` (`root:root`) | 存放 `NANAKO_SERVER_URL`、`NANAKO_AGENT_KEY`、`NANAKO_INSECURE_HTTP` |
+| systemd 服务单元 | `/etc/systemd/system/nanako-agent.service` | `0644` (`root:root`) | 开机自启、崩溃自动重启与只读文件系统沙箱保护 |
+
+- **发布新版本**：全仓库版本号单一来源为 `internal/version/version.go` 中的 `Version`（`Dockerfile` 默认直接继承该值，Coolify 构建无需传 `build-arg`）。发新版时只需修改 `internal/version/version.go` 的 `Version` 并合并到 `main`，随后推送匹配的 `v*` 标签（如 `v0.2.0`；标签必须与 `internal/version/version.go` 中的 `Version` 一致，否则发布失败），GitHub Actions（`.github/workflows/release.yml`）会自动构建并上传 `nanako-agent-linux-amd64`、`nanako-agent-linux-arm64` 与 `checksums.txt` 到对应的 GitHub Release。
 
 ---
 

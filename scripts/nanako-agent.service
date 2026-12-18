@@ -1,0 +1,19 @@
+[Unit]
+Description=NanakoMonitor Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+EnvironmentFile=/etc/nanako-monitor/agent.env
+ExecStart=/usr/local/bin/nanako-agent
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+# 使用 read-only 而非 true:既禁止 Agent 写入 /home 与 /root,又保留独立 /home 分区在挂载命名空间内可见,确保 statfs 统计与 df -B1 一致(AC-22、AC-24)
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target
