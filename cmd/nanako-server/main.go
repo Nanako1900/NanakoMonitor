@@ -14,6 +14,7 @@ import (
 	"github.com/Nanako1900/NanakoMonitor/internal/auth"
 	"github.com/Nanako1900/NanakoMonitor/internal/config"
 	"github.com/Nanako1900/NanakoMonitor/internal/db"
+	"github.com/Nanako1900/NanakoMonitor/internal/machines"
 	"github.com/Nanako1900/NanakoMonitor/internal/server"
 	"github.com/Nanako1900/NanakoMonitor/internal/version"
 	"github.com/Nanako1900/NanakoMonitor/web"
@@ -73,9 +74,33 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("initialize auth service: %w", err)
 	}
 
+	machinesSvc, err := machines.NewService(machines.Config{
+		PublicURL:           cfg.PublicURL,
+		PanelVersion:        version.Version,
+		AgentReleaseVersion: cfg.AgentReleaseVersion,
+		TrustedProxies:      cfg.TrustedProxies,
+		SessionValidator:    authSvc.IsSessionValid,
+	}, store, logger)
+	if err != nil {
+		return fmt.Errorf("initialize machines service: %w", err)
+	}
+	defer machinesSvc.Close()
+
+	if err := machinesSvc.ResumePendingDeletions(ctx); err != nil {
+		return fmt.Errorf("resume pending machine deletions: %w", err)
+	}
+	authSvc.SetOnSessionRevoked(machinesSvc.CloseAdminWSBySession)
+
 	srv := &http.Server{
-		Addr:              fmt.Sprintf(":%d", cfg.Port),
-		Handler:           server.NewHandler(store, staticFS, logger, server.WithAuth(authSvc)),
+		Addr: fmt.Sprintf(":%d", cfg.Port),
+		Handler: server.NewHandler(
+			store,
+			staticFS,
+			logger,
+			server.WithAuth(authSvc),
+			server.WithPublicRoutes(machinesSvc.RegisterPublicRoutes),
+			server.WithAdminRoutes(machinesSvc.RegisterAdminRoutes),
+		),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -100,6 +125,7 @@ func run(logger *slog.Logger) error {
 		return listenErr
 	case <-ctx.Done():
 		logger.Info("shutting down nanako-server")
+		machinesSvc.Close()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if shutdownErr := srv.Shutdown(shutdownCtx); shutdownErr != nil {

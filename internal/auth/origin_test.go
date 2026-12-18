@@ -2,11 +2,19 @@ package auth
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/Nanako1900/NanakoMonitor/internal/db"
 )
 
 func TestParseCanonicalOriginAndMatchesOrigin(t *testing.T) {
@@ -79,11 +87,98 @@ func TestSanitizeReturnTo(t *testing.T) {
 		{in: "/adminfoo", want: "/admin"},
 		{in: "/machines/1", want: "/admin"},
 		{in: "/admin/machines\r\nSet-Cookie: evil=1", want: "/admin"},
+		{in: "/admin/%0d%0aX", want: "/admin/%0d%0aX"},
+		{in: "/admin/%5Cevil.com", want: "/admin/%5Cevil.com"},
+		{in: "/admin/%2e%2e/public", want: "/admin"},
 	}
 	for _, tc := range cases {
-		if got := SanitizeReturnTo(tc.in); got != tc.want {
+		got := SanitizeReturnTo(tc.in)
+		if got != tc.want {
 			t.Errorf("SanitizeReturnTo(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+		if strings.ContainsAny(got, "\r\n\\") {
+			t.Errorf("SanitizeReturnTo(%q) = %q contains raw CR/LF or backslash", tc.in, got)
+		}
+	}
+}
+
+func TestRequireAdmin_WebSocketUpgradeEnforcesOriginByDefault(t *testing.T) {
+	store, err := db.Open(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	svc, err := NewService(Config{
+		PublicURL:    "https://monitor.example.com",
+		OAuthBaseURL: "https://api.nanako.org",
+		ClientID:     "client_id",
+		ClientSecret: "client_secret",
+		AdminSubs:    []string{"admin-sub-1"},
+		PanelVersion: "v0.1.0",
+	}, store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	rawToken := "s_test_ws_origin_default_deny_token_000000000"
+	sum := sha256.Sum256([]byte(rawToken))
+	tokenHash := hex.EncodeToString(sum[:])
+	nowUnix := time.Now().UTC().Unix()
+	if _, err := store.Writer.Exec(
+		`INSERT INTO sessions (token_hash, sub, name, picture, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		tokenHash, "admin-sub-1", "nanako", "", nowUnix, nowUnix+SessionTTLSeconds,
+	); err != nil {
+		t.Fatalf("insert session: %v", err)
+	}
+
+	// Wrap a handler ONLY with RequireAdmin (deliberately omitting RequireOrigin).
+	reached := false
+	protected := svc.RequireAdmin(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached = true
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// 1. Valid cookie + Upgrade: websocket + cross-origin Origin -> 403 ORIGIN_MISMATCH.
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/custom-stream", nil)
+	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: rawToken})
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Origin", "https://evil.example.com")
+	rec := httptest.NewRecorder()
+	protected.ServeHTTP(rec, req)
+
+	if reached {
+		t.Fatal("handler must not be reached when WebSocket handshake carries foreign Origin")
+	}
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+	var errResp errorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil || errResp.Error.Code != "ORIGIN_MISMATCH" {
+		t.Fatalf("body = %s, want ORIGIN_MISMATCH", rec.Body.String())
+	}
+
+	// 2. Valid cookie + /api/v1/admin/ws path (even without Upgrade header) + cross-origin Origin -> 403 ORIGIN_MISMATCH.
+	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/admin/ws", nil)
+	req2.AddCookie(&http.Cookie{Name: SessionCookieName, Value: rawToken})
+	req2.Header.Set("Origin", "https://evil.example.com")
+	rec2 := httptest.NewRecorder()
+	protected.ServeHTTP(rec2, req2)
+	if reached || rec2.Code != http.StatusForbidden {
+		t.Fatalf("/api/v1/admin/ws foreign Origin status = %d, reached = %v, want 403", rec2.Code, reached)
+	}
+
+	// 3. Valid cookie + Upgrade: websocket + matching Origin -> allowed through RequireAdmin.
+	req3 := httptest.NewRequest(http.MethodGet, "/api/v1/admin/ws", nil)
+	req3.AddCookie(&http.Cookie{Name: SessionCookieName, Value: rawToken})
+	req3.Header.Set("Connection", "Upgrade")
+	req3.Header.Set("Upgrade", "websocket")
+	req3.Header.Set("Origin", "https://monitor.example.com")
+	rec3 := httptest.NewRecorder()
+	protected.ServeHTTP(rec3, req3)
+	if !reached || rec3.Code != http.StatusOK {
+		t.Fatalf("same-origin WebSocket handshake status = %d, reached = %v, want 200", rec3.Code, reached)
 	}
 }
 
