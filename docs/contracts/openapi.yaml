@@ -1643,7 +1643,10 @@ components:
           example: 6.1.0-28-amd64
         arch:
           type: string
-          enum: [amd64, arm64]
+          minLength: 1
+          maxLength: 32
+          description: CPU 架构(通常为 `amd64` 或 `arm64`;双端剔除非白名单字符并截断至 32 字符,空串回退为 unknown,不丢弃整帧)
+          example: amd64
         cpu_model:
           type: string
           minLength: 1
