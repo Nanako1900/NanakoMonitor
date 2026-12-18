@@ -41,8 +41,8 @@ type Options struct {
 	OnTargetsSync    func(protocol.TargetsSyncPayload)
 }
 
-// Agent coordinates continuous 2-second metric collection, 30-second bucket aggregation,
-// 60-minute ring-buffer retention, and resilient outbound WSS reporting/backfill.
+// Agent coordinates continuous 2-second metric collection, 30-second bucket aggregation, per-second
+// target probing, 60-minute ring-buffer retention, and resilient outbound WSS reporting/backfill.
 type Agent struct {
 	cfg       Config
 	collector *Collector
@@ -51,6 +51,8 @@ type Agent struct {
 
 	aggregator *BucketAggregator
 	buffer     *MetricsRingBuffer
+	pinger     *Pinger
+	pingBuffer *PingBuffer
 
 	stateMu        sync.RWMutex
 	hasLatest      bool
@@ -63,6 +65,7 @@ type Agent struct {
 type connSession struct {
 	conn     *websocket.Conn
 	connGen  uint64
+	pingGen  uint64
 	writeMu  sync.Mutex
 	welcomed bool
 	closed   bool
@@ -112,6 +115,7 @@ func New(cfg Config, collector *Collector, logger *slog.Logger, opts ...Options)
 		}
 	}
 
+	pingBuffer := &PingBuffer{}
 	return &Agent{
 		cfg:        cfg,
 		collector:  collector,
@@ -119,6 +123,8 @@ func New(cfg Config, collector *Collector, logger *slog.Logger, opts ...Options)
 		opts:       o,
 		aggregator: &BucketAggregator{},
 		buffer:     NewMetricsRingBuffer(o.BufferCapacity),
+		pinger:     NewPinger(pingBuffer.Push, logger),
+		pingBuffer: pingBuffer,
 	}
 }
 
@@ -145,6 +151,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}()
 
 	err := a.connectionLoop(ctx)
+	a.pinger.Close()
 	wg.Wait()
 	return err
 }
@@ -191,6 +198,7 @@ func (a *Agent) sampleOnce() {
 
 	if sess.isWelcomed() {
 		a.flushMetricsBatches(sess, nowUnix)
+		a.flushPingBatches(sess, nowUnix)
 	}
 }
 
@@ -212,6 +220,7 @@ func (a *Agent) connectionLoop(ctx context.Context) error {
 				slog.Bool("auth_rejected", authRejected),
 				slog.Duration("retry_in", wait),
 				slog.Int("buffered_points", a.buffer.Len()),
+				slog.Int("buffered_ping_records", a.pingBuffer.Len()),
 			)
 		}
 
@@ -251,6 +260,7 @@ func (a *Agent) runSingleSession(ctx context.Context) (authRejected bool, err er
 	sess := &connSession{
 		conn:    conn,
 		connGen: a.buffer.BeginConn(),
+		pingGen: a.pingBuffer.BeginConn(),
 	}
 	conn.SetReadLimit(protocol.MaxFrameSize)
 	_ = conn.SetReadDeadline(time.Now().Add(a.opts.ReadIdleTimeout))
@@ -269,6 +279,7 @@ func (a *Agent) runSingleSession(ctx context.Context) (authRejected bool, err er
 	defer func() {
 		a.clearSession(sess)
 		a.buffer.ResetInFlight()
+		a.pingBuffer.BeginConn()
 		_ = sess.closeConn()
 	}()
 
@@ -385,11 +396,12 @@ func (a *Agent) handleInboundFrame(sess *connSession, data []byte) error {
 		}
 		a.opts.Backoff.Reset()
 		sess.setWelcomed()
-		// Immediately backfill any buffered 30-second points in ascending bucket_ts order (§5).
+		// Immediately backfill everything buffered while offline in ascending bucket_ts order (§5).
 		if pt, ok := a.aggregator.FlushCompleted(nowUnix); ok {
 			a.buffer.Push(pt)
 		}
 		a.flushMetricsBatches(sess, nowUnix)
+		a.flushPingBatches(sess, nowUnix)
 
 	case protocol.TypeAck:
 		var ack protocol.AckPayload
@@ -398,7 +410,7 @@ func (a *Agent) handleInboundFrame(sess *connSession, data []byte) error {
 			return nil
 		}
 		if ack.BatchID != "" {
-			removed := a.buffer.Ack(ack.BatchID)
+			removed := a.buffer.Ack(ack.BatchID) + a.pingBuffer.Ack(ack.BatchID)
 			a.logger.Debug("received batch ack",
 				slog.String("batch_id", ack.BatchID),
 				slog.Int("accepted_count", ack.AcceptedCount),
@@ -412,13 +424,13 @@ func (a *Agent) handleInboundFrame(sess *connSession, data []byte) error {
 			a.logger.Warn("ignoring malformed targets_sync payload", slog.Any("error", err))
 			return nil
 		}
+		a.logger.Debug("received targets_sync",
+			slog.Int64("revision", syncPayload.Revision),
+			slog.Int("target_count", len(syncPayload.Targets)),
+		)
+		a.pinger.SetTargets(syncPayload.Targets)
 		if a.opts.OnTargetsSync != nil {
 			a.opts.OnTargetsSync(syncPayload)
-		} else {
-			a.logger.Debug("received targets_sync",
-				slog.Int64("revision", syncPayload.Revision),
-				slog.Int("target_count", len(syncPayload.Targets)),
-			)
 		}
 
 	default:
@@ -437,6 +449,23 @@ func (a *Agent) flushMetricsBatches(sess *connSession, nowUnix int64) {
 		}
 		if err := a.writeEnvelope(sess, protocol.TypeMetricsBatch, nowUnix, batch); err != nil {
 			a.logger.Debug("failed to send metrics_batch",
+				slog.String("batch_id", batch.BatchID),
+				slog.Any("error", err),
+			)
+			_ = sess.closeConn()
+			return
+		}
+	}
+}
+
+func (a *Agent) flushPingBatches(sess *connSession, nowUnix int64) {
+	for {
+		batch, ok := a.pingBuffer.NextBatch(sess.pingGen, nowUnix)
+		if !ok {
+			return
+		}
+		if err := a.writeEnvelope(sess, protocol.TypePingBatch, nowUnix, batch); err != nil {
+			a.logger.Debug("failed to send ping_batch",
 				slog.String("batch_id", batch.BatchID),
 				slog.Any("error", err),
 			)
