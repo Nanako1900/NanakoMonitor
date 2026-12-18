@@ -1,5 +1,6 @@
 import type { PublicMachineSummary } from '../api/types';
 import { machineStatus, STATUS_LABELS } from '../lib/machine';
+import { Icon } from './Icon';
 import { RelativeTime } from './RelativeTime';
 
 interface StatusBadgeProps {
@@ -12,8 +13,10 @@ export function StatusBadge({ machine, showSeen = true }: StatusBadgeProps) {
   const status = machineStatus(machine);
   return (
     <span className="status">
-      <span className={`status-dot status-dot--${status}`} aria-hidden="true" />
-      {STATUS_LABELS[status]}
+      <span className={`status-label status-label--${status}`}>
+        <Icon name={status} className={`icon--${status}`} />
+        {STATUS_LABELS[status]}
+      </span>
       {showSeen && status === 'offline' && machine.last_seen_at && (
         <span className="status-seen">
           最后在线 <RelativeTime iso={machine.last_seen_at} />

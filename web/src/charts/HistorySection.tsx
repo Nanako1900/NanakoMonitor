@@ -65,7 +65,11 @@ export const HistorySection = memo(function HistorySection({
           丢包:
           {LOSS_LEGEND.map((text, i) => (
             <span key={text}>
-              <span className="loss-swatch" style={{ background: `var(--loss-${i + 1})` }} aria-hidden="true" />
+              <span
+                className={i === 4 ? 'loss-swatch loss-swatch--full' : 'loss-swatch'}
+                style={{ backgroundColor: `var(--loss-${i + 1})` }}
+                aria-hidden="true"
+              />
               {text}
             </span>
           ))}
@@ -119,7 +123,7 @@ function PingChart({
         <>
           <span className="tag">{target.type.toUpperCase()}</span>
           <span className="chart-summary">
-            平均延迟 {latency} · 丢包 {loss}
+            平均延迟 <strong>{latency}</strong> · 丢包 <strong>{loss}</strong>
           </span>
           {address && <span className="chart-address">{address}</span>}
         </>

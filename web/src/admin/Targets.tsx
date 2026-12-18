@@ -5,6 +5,7 @@ import type { ApiError } from '../api/client';
 import type { AdminPingTarget } from '../api/types';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { ErrorState } from '../components/ErrorState';
+import { Icon } from '../components/Icon';
 import { Switch } from '../components/Switch';
 import { useIsWide, useTitle } from '../lib/hooks';
 import { formatAddress } from '../lib/target';
@@ -79,6 +80,7 @@ export function Targets() {
       {!targets && !error && <ListSkeleton />}
       {targets?.length === 0 && (
         <div className="state card">
+          <Icon name="target" className="state-icon" />
           <h2>还没有 ping 目标</h2>
           <p>新建一个目标,应用范围内的机器会每秒探测一次并每分钟汇总延迟和丢包。</p>
           {addButton}

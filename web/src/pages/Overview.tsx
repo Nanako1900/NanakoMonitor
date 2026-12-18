@@ -2,11 +2,13 @@ import { memo, useCallback, useEffect } from 'react';
 import { publicApi } from '../api/public';
 import type { PublicMachineSummary } from '../api/types';
 import { ErrorState } from '../components/ErrorState';
+import { Icon } from '../components/Icon';
 import { Layout } from '../components/Layout';
 import { LiveBanner } from '../components/LiveBanner';
+import { RelativeTime } from '../components/RelativeTime';
 import { StatusBadge } from '../components/StatusBadge';
-import { UsageBar } from '../components/UsageBar';
-import { EMPTY, formatBytes, formatPercent, formatRate, formatUptime, percentOf } from '../lib/format';
+import { UsageBar, UsageValue } from '../components/UsageBar';
+import { EMPTY, formatBytes, formatRate, formatUptime, percentOf } from '../lib/format';
 import { useTitle } from '../lib/hooks';
 import { machineStatus, STATUS_LABELS } from '../lib/machine';
 import { Link } from '../lib/router';
@@ -62,7 +64,8 @@ function MachineGrid({
       <div className="machine-grid" aria-busy="true" aria-label="加载中">
         {[0, 1, 2].map((i) => (
           <div key={i} className="card machine-card">
-            {[0, 1, 2, 3, 4].map((row) => (
+            {/* 10 行与真实卡片等高 */}
+            {Array.from({ length: 10 }, (_, row) => (
               <div key={row} className="skeleton skeleton-line" />
             ))}
           </div>
@@ -70,7 +73,14 @@ function MachineGrid({
       </div>
     );
   }
-  if (machines.length === 0) return <p className="state state--empty">暂无机器</p>;
+  if (machines.length === 0) {
+    return (
+      <div className="state state--empty">
+        <Icon name="server" />
+        <p>暂无机器</p>
+      </div>
+    );
+  }
   return (
     <ul className="machine-grid">
       {machines.map((machine) => (
@@ -84,17 +94,25 @@ function MachineGrid({
 
 const MachineCard = memo(function MachineCard({ machine }: { machine: PublicMachineSummary }) {
   const { name, system_info: system, latest_metrics: m } = machine;
+  const status = machineStatus(machine);
   const systemText = system ? `${system.os_name} · ${system.arch}` : EMPTY;
   return (
     <Link
       href={`/machines/${encodeURIComponent(machine.id)}`}
-      className={m ? 'card machine-card' : 'card machine-card machine-card--idle'}
-      aria-label={`${name},${STATUS_LABELS[machineStatus(machine)]}`}
+      className={`card machine-card machine-card--${status}${m ? '' : ' machine-card--idle'}`}
+      aria-label={`${name},${STATUS_LABELS[status]}`}
     >
-      <h2 className="machine-name" title={name}>
-        {name}
-      </h2>
-      <StatusBadge machine={machine} />
+      <div className="machine-head">
+        <h2 className="machine-name" title={name}>
+          {name}
+        </h2>
+        <StatusBadge machine={machine} showSeen={false} />
+      </div>
+      {status === 'offline' && (
+        <p className="machine-seen">
+          最后在线 <RelativeTime iso={machine.last_seen_at!} />
+        </p>
+      )}
       <p className="machine-system" title={systemText}>
         {systemText}
       </p>
@@ -111,14 +129,16 @@ const MachineCard = memo(function MachineCard({ machine }: { machine: PublicMach
         pct={m && percentOf(m.disk_used_bytes, m.disk_total_bytes)}
         note={m && `${formatBytes(m.disk_used_bytes)} / ${formatBytes(m.disk_total_bytes)}`}
       />
-      <p className="row">
-        <span className="muted">网络</span>
-        <span>{m ? `↓ ${formatRate(m.net_rx_bps)}\u2003↑ ${formatRate(m.net_tx_bps)}` : EMPTY}</span>
-      </p>
-      <p className="row">
-        <span className="muted">运行</span>
-        <span>{formatUptime(m?.uptime_seconds)}</span>
-      </p>
+      <div className="machine-foot">
+        <p className="row">
+          <span className="muted">网络</span>
+          <span>{m ? `↓ ${formatRate(m.net_rx_bps)}\u2003↑ ${formatRate(m.net_tx_bps)}` : EMPTY}</span>
+        </p>
+        <p className="row">
+          <span className="muted">运行</span>
+          <span>{formatUptime(m?.uptime_seconds)}</span>
+        </p>
+      </div>
     </Link>
   );
 });
@@ -128,7 +148,14 @@ function UsageRow(props: { label: string; meter: string; pct: number | null; not
     <div>
       <p className="row">
         <span className="muted">{props.label}</span>
-        <span>{props.pct == null ? EMPTY : [formatPercent(props.pct), props.note].filter(Boolean).join(' · ')}</span>
+        {props.pct == null ? (
+          <span>{EMPTY}</span>
+        ) : (
+          <span>
+            <UsageValue pct={props.pct} />
+            {props.note && <span className="muted"> · {props.note}</span>}
+          </span>
+        )}
       </p>
       <UsageBar label={props.meter} pct={props.pct} />
     </div>

@@ -69,6 +69,25 @@ export function lossRuns(
   return runs;
 }
 
+/** 100% 丢包加斜纹,不靠颜色深浅也能和其他等级分开。 */
+function hatch(ctx: CanvasRenderingContext2D, x: number, y: number, width: number, height: number, color: string) {
+  const gap = 6 * devicePixelRatio;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, width, height);
+  ctx.clip();
+  ctx.beginPath();
+  // 起点对齐到画布的固定网格,相邻色块的斜纹才能接上
+  for (let d = Math.floor((x - y - height) / gap) * gap; d < x + width - y; d += gap) {
+    ctx.moveTo(d + y, y);
+    ctx.lineTo(d + y + height, y + height);
+  }
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.5 * devicePixelRatio;
+  ctx.stroke();
+  ctx.restore();
+}
+
 /** 长时间范围里曲线很密,峰值线画在下层才不会盖住平均值。 */
 export const drawOrder = (series: ChartSeries[]) => [...series].sort((a, b) => Number(b.dashed) - Number(a.dashed));
 
@@ -92,7 +111,9 @@ export function plotOptions(
   const font = `${token('--text-xs')} ${token('--font-sans')}`;
   const { yKind, series } = getModel();
   const y = Y_AXES[yKind];
-  const grid = { stroke: token('--color-border'), width: 1 };
+  const grid = { stroke: token('--chart-grid'), width: 1 };
+  // 只有一条实线时才填充,多条会互相遮盖;ping 图的背景留给丢包色块
+  const filled = series.filter((s) => !s.dashed).length === 1 && !getModel().lossRate;
   const axis = { stroke: token('--color-text-muted'), font, grid, ticks: { show: false } };
 
   return {
@@ -127,7 +148,8 @@ export function plotOptions(
       ...drawOrder(series).map(({ label, color, dashed }) => ({
         label,
         stroke: token(`--chart-${color}`),
-        width: dashed ? 1 : 2,
+        width: dashed ? 1 : 1.5,
+        fill: filled && !dashed ? token('--chart-fill') : undefined,
         dash: dashed ? [4, 4] : undefined,
         points: {
           show: () => false,
@@ -149,6 +171,7 @@ export function plotOptions(
           for (const run of lossRuns(timestamps, lossRate, window.step, width, toX)) {
             u.ctx.fillStyle = token(`--loss-${run.level}`);
             u.ctx.fillRect(left + run.x, top, run.width, height);
+            if (run.level === 5) hatch(u.ctx, left + run.x, top, run.width, height, token('--loss-hatch'));
           }
           u.ctx.restore();
         },

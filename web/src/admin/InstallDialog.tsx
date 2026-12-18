@@ -4,6 +4,7 @@ import type { MachineKeyIssuedResponse } from '../api/types';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { CopyBlock } from '../components/CopyBlock';
 import { Dialog } from '../components/Dialog';
+import { Icon } from '../components/Icon';
 import { adminLive } from '../live/adminLive';
 
 interface InstallDialogProps {
@@ -43,22 +44,28 @@ export function InstallDialog({ issued, renewed, onClose }: InstallDialogProps) 
           </button>
         }
       >
-        <p className="banner">
-          <strong>安装命令包含这台机器的 key,只显示这一次。</strong> 关闭后无法再次查看,只能重新生成。
-        </p>
+        <div className="banner">
+          <Icon name="alert" className="icon--warning" />
+          <p>
+            <strong>安装命令包含这台机器的 key,只显示这一次。</strong> 关闭后无法再次查看,只能重新生成。
+          </p>
+        </div>
         <h3>安装命令</h3>
         <CopyBlock label="复制安装命令" text={install_command} onCopied={onCopied} />
         <p className="muted small">
           在服务器上用 root 执行。支持 Debian、Ubuntu 等使用 systemd 的 Linux(amd64 / arm64)。
         </p>
         <details className="disclosure">
-          <summary>仅 key</summary>
+          <summary>
+            <Icon name="chevron" />
+            仅 key
+          </summary>
           <CopyBlock label="复制 key" text={agent_key} onCopied={onCopied} />
         </details>
         <p className="connection" aria-live="polite">
           {connected ? (
             <>
-              <span className="status-dot status-dot--online" aria-hidden="true" />
+              <Icon name="online" className="icon--online" />
               已连接,机器在线
             </>
           ) : (
