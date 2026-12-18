@@ -27,6 +27,7 @@
 │   ├── version/                       # 编译期注入版本号（默认 v0.1.0）
 │   ├── protocol/                      # Agent 与面板共用的 WebSocket 协议消息类型与双端清洗截断规则
 │   ├── auth/                          # Nanako OAuth 登录、7 天会话与管理 API 鉴权/Origin 中间件
+│   ├── machines/                      # 机器管理 API、公开机器 API、Agent WebSocket 接入与浏览器实时推送
 │   ├── agent/                         # Agent 指标采集、60 分钟环形缓冲与 WebSocket 上报补传
 │   └── testutil/fakeoauth/            # //go:build testoauth 本地假 OAuth 测试服务
 ├── web/                               # React + Vite + TypeScript 前端工程，构建产物 dist/ 通过 embed.go 编入面板

@@ -160,6 +160,7 @@ func newTestEnv(t *testing.T, opts ...envOpts) *testEnv {
 		_ = unstarted.Listener.Close()
 		t.Fatalf("ResumePendingDeletions: %v", err)
 	}
+	authSvc.SetOnSessionRevoked(machinesSvc.CloseAdminWSBySession)
 	env.machinesSvc = machinesSvc
 
 	if len(adminSubs) > 0 {
