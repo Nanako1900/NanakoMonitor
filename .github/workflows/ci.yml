@@ -1,0 +1,149 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  backend:
+    name: Backend Test & Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          check-latest: true
+          cache: true
+
+      - name: Check gofmt
+        run: |
+          UNFORMATTED="$(gofmt -l cmd internal web/embed.go)"
+          if [ -n "$UNFORMATTED" ]; then
+            echo "The following Go files are not formatted with gofmt:"
+            echo "$UNFORMATTED"
+            exit 1
+          fi
+
+      - name: Run go vet
+        run: |
+          go vet ./...
+          go vet -tags testoauth ./...
+
+      - name: Run backend tests (-tags testoauth)
+        run: go test -v -race -tags testoauth ./...
+
+      - name: Verify production binary builds
+        run: |
+          CGO_ENABLED=0 go build ./cmd/nanako-server
+          CGO_ENABLED=0 go build ./cmd/nanako-agent
+
+  frontend:
+    name: Frontend Lint & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint frontend
+        run: npm run lint
+
+      - name: Build frontend
+        run: npm run build
+
+  docker:
+    name: Docker Image Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t nanako-monitor:ci .
+
+      - name: Smoke test container (/healthz and /data persistence)
+        run: |
+          set -euo pipefail
+          docker volume create nnk-ci-data
+          cleanup() {
+            docker rm -f nanako-ci-1 nanako-ci-2 >/dev/null 2>&1 || true
+            docker volume rm nnk-ci-data >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker run -d --name nanako-ci-1 \
+            -p 18080:8080 \
+            -v nnk-ci-data:/data \
+            -e PUBLIC_URL="https://monitor.example.com" \
+            nanako-monitor:ci
+
+          for i in $(seq 1 15); do
+            if curl -fsS --max-time 2 http://127.0.0.1:18080/healthz >/tmp/healthz1.json 2>/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          cat /tmp/healthz1.json
+          grep -q '"status":"ok"' /tmp/healthz1.json
+
+          curl -fsS --max-time 2 http://127.0.0.1:18080/ >/tmp/index.html
+          grep -q '/assets/' /tmp/index.html
+
+          docker run --rm -v nnk-ci-data:/data alpine:3.23 sh -euxc '
+            apk add --no-cache sqlite >/dev/null
+            sqlite3 /data/monitor.db ".tables"
+            sqlite3 /data/monitor.db "SELECT type, name FROM sqlite_master WHERE name NOT LIKE '\''sqlite_%'\'' ORDER BY type, name;"
+            sqlite3 /data/monitor.db "INSERT INTO system_meta(key, value, updated_at) VALUES ('\''ci_probe'\'', '\''persisted'\'', 1700000000);"
+          '
+
+          docker stop nanako-ci-1
+          docker rm nanako-ci-1
+
+          docker run -d --name nanako-ci-2 \
+            -p 18080:8080 \
+            -v nnk-ci-data:/data \
+            -e PUBLIC_URL="https://monitor.example.com" \
+            nanako-monitor:ci
+
+          for i in $(seq 1 15); do
+            if curl -fsS --max-time 2 http://127.0.0.1:18080/healthz >/tmp/healthz2.json 2>/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          cat /tmp/healthz2.json
+          grep -q '"status":"ok"' /tmp/healthz2.json
+
+          PROBE_VAL="$(docker run --rm -v nnk-ci-data:/data alpine:3.23 sh -ec '
+            apk add --no-cache sqlite >/dev/null
+            sqlite3 /data/monitor.db "SELECT value FROM system_meta WHERE key = '\''ci_probe'\'';"
+          ')"
+          test "$PROBE_VAL" = "persisted"
