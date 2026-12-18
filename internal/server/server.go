@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Nanako1900/NanakoMonitor/internal/auth"
 	"github.com/Nanako1900/NanakoMonitor/internal/version"
 )
 
@@ -20,6 +21,30 @@ const fallbackHTML = `<!doctype html><html lang="zh-CN"><head><meta charset="UTF
 // HealthChecker probes backing storage availability for GET /healthz.
 type HealthChecker interface {
 	HealthCheck(ctx context.Context) error
+}
+
+// Option configures optional routes and services on the HTTP server handler.
+type Option func(*handlerConfig)
+
+type handlerConfig struct {
+	authSvc     *auth.Service
+	adminRoutes func(adminMux *http.ServeMux, authSvc *auth.Service)
+}
+
+// WithAuth wires Nanako OAuth login/callback, /admin entry guard, and /api/v1/admin/*
+// authentication + Origin validation middleware into the server handler.
+func WithAuth(authSvc *auth.Service) Option {
+	return func(cfg *handlerConfig) {
+		cfg.authSvc = authSvc
+	}
+}
+
+// WithAdminRoutes registers additional authenticated /api/v1/admin/* endpoints
+// onto the RequireAdmin-protected admin mux.
+func WithAdminRoutes(register func(adminMux *http.ServeMux, authSvc *auth.Service)) Option {
+	return func(cfg *handlerConfig) {
+		cfg.adminRoutes = register
+	}
 }
 
 type healthResponse struct {
@@ -38,10 +63,19 @@ type errorResponse struct {
 }
 
 // NewHandler constructs the root HTTP handler for the panel server.
-func NewHandler(checker HealthChecker, staticFS fs.FS, logger *slog.Logger) http.Handler {
+func NewHandler(checker HealthChecker, staticFS fs.FS, logger *slog.Logger, opts ...Option) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
+
+	var cfg handlerConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
+	spaHandler := newSPAHandler(staticFS)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -74,7 +108,45 @@ func NewHandler(checker HealthChecker, staticFS fs.FS, logger *slog.Logger) http
 		})
 	})
 
-	mux.Handle("/", newSPAHandler(staticFS))
+	if cfg.authSvc != nil {
+		mux.HandleFunc("/auth/login", cfg.authSvc.HandleLogin)
+		mux.HandleFunc("/auth/callback", cfg.authSvc.HandleCallback)
+
+		adminPageHandler := cfg.authSvc.GuardAdminPage(spaHandler)
+		mux.Handle("/admin", adminPageHandler)
+		mux.Handle("/admin/", adminPageHandler)
+
+		adminMux := http.NewServeMux()
+		adminMux.HandleFunc("/api/v1/admin/session", cfg.authSvc.HandleGetSession)
+		adminMux.HandleFunc("/api/v1/admin/session/logout", cfg.authSvc.HandleLogout)
+		if cfg.adminRoutes != nil {
+			cfg.adminRoutes(adminMux, cfg.authSvc)
+		}
+
+		protectedAdminAPI := cfg.authSvc.RequireAdmin(adminMux)
+		mux.Handle("/api/v1/admin", protectedAdminAPI)
+		mux.Handle("/api/v1/admin/", protectedAdminAPI)
+	} else {
+		// Fail closed on /admin and /api/v1/admin/* even if constructed without WithAuth in bare tests.
+		failClosedAdminPage := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+		})
+		mux.Handle("/admin", failClosedAdminPage)
+		mux.Handle("/admin/", failClosedAdminPage)
+
+		failClosedAdminAPI := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, http.StatusUnauthorized, errorResponse{
+				Error: errorBody{
+					Code:    "UNAUTHORIZED",
+					Message: "未登录或会话已失效",
+				},
+			})
+		})
+		mux.Handle("/api/v1/admin", failClosedAdminAPI)
+		mux.Handle("/api/v1/admin/", failClosedAdminAPI)
+	}
+
+	mux.Handle("/", spaHandler)
 	return mux
 }
 
@@ -91,7 +163,9 @@ func newSPAHandler(staticFS fs.FS) http.Handler {
 		}
 
 		cleanPath := path.Clean("/" + r.URL.Path)
-		if cleanPath == "/api" || strings.HasPrefix(cleanPath, "/api/") || hasHiddenSegment(cleanPath) {
+		if cleanPath == "/api" || strings.HasPrefix(cleanPath, "/api/") ||
+			cleanPath == "/auth" || strings.HasPrefix(cleanPath, "/auth/") ||
+			hasHiddenSegment(cleanPath) {
 			http.NotFound(w, r)
 			return
 		}

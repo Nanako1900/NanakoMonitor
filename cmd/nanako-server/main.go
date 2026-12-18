@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Nanako1900/NanakoMonitor/internal/auth"
 	"github.com/Nanako1900/NanakoMonitor/internal/config"
 	"github.com/Nanako1900/NanakoMonitor/internal/db"
 	"github.com/Nanako1900/NanakoMonitor/internal/server"
@@ -60,9 +61,21 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("load embedded frontend assets: %w", err)
 	}
 
+	authSvc, err := auth.NewService(auth.Config{
+		PublicURL:    cfg.PublicURL,
+		OAuthBaseURL: cfg.NanakoOAuthBaseURL,
+		ClientID:     cfg.NanakoClientID,
+		ClientSecret: cfg.NanakoClientSecret,
+		AdminSubs:    cfg.AdminSubs,
+		PanelVersion: version.Version,
+	}, store, logger)
+	if err != nil {
+		return fmt.Errorf("initialize auth service: %w", err)
+	}
+
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Port),
-		Handler:           server.NewHandler(store, staticFS, logger),
+		Handler:           server.NewHandler(store, staticFS, logger, server.WithAuth(authSvc)),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
