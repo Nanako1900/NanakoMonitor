@@ -11,7 +11,7 @@
 | 端点 | 鉴权要求 | `Origin` 要求 | 推送范围与字段边界 |
 |---|---|---|---|
 | `GET /api/v1/public/ws` | 无需登录 | 若带 `Origin`,允许同源访问 | **仅 `is_public = true` 的机器**;严格使用 `PublicMachineSummary` 模型,**绝不含 `ipv4`、`ipv6`、`hostname`、`agent_version`、`key` 及任何未公开机器事件**(`AC-40`)。 |
-| `GET /api/v1/admin/ws` | 必须携带有效 `nanako_session` Cookie 且 `sub ∈ ADMIN_SUBS`;否则握手直接返回 HTTP `401` 或 `403`(`AC-1`、`AC-5`) | `Origin` 必须等于 `PUBLIC_URL` Origin,否则返回 `403` | 全部机器(含不公开机器),使用 `AdminMachine` 模型(含 `ipv4`、`ipv6`、`agent_version`、`is_public`)(`AC-21`、`AC-41`)。 |
+| `GET /api/v1/admin/ws` | 必须携带有效 `nanako_session` Cookie 且 `sub ∈ ADMIN_SUBS`;未登录或会话过期返回 HTTP `401 UNAUTHORIZED`,账号已移出 `ADMIN_SUBS` 或白名单为空时立即删除该会话并返回 `403 FORBIDDEN`(`AC-1`、`AC-5`、`AC-8`) | 在会话与白名单校验通过后检查:`Origin` 必须存在且等于 `PUBLIC_URL` Origin,否则返回 `403 ORIGIN_MISMATCH`(`AC-9`) | 全部机器(含不公开机器),使用 `AdminMachine` 模型(含 `ipv4`、`ipv6`、`agent_version`、`is_public`)(`AC-21`、`AC-41`)。 |
 
 ### 保活、会话失效即断连与自动重连(`AC-5`、`AC-6`、`AC-7`)
 - 两个端点均为**服务端单向推送流**(浏览器无需发业务消息,服务端忽略客户端发来的文本帧)。
@@ -146,8 +146,20 @@
 }
 ```
 
-### 2.3 `machine_upserted` — 机器上线/离线、新增、改名或排序变更(`AC-11`、`AC-20`、`AC-25`)
-当机器满 30 秒离线、重连恢复在线、新建、改名、排序变更,或从不公开改为公开时立即推送完整单机对象(公开端为 `PublicMachineSummary`,管理端为 `AdminMachine`):
+### 2.3 `machine_upserted` — 机器上线/离线、重新生成 key、新增、改名或排序变更(`AC-11`、`AC-13`、`AC-20`、`AC-25`)
+在以下任一场景发生时,服务端立即推送完整单机对象(公开端为 `PublicMachineSummary`,管理端为 `AdminMachine`):
+
+1. **普通断线满 30 秒判定离线(`AC-25`)**:Agent 连接意外断开后满 30 秒仍未重连,服务端将机器标为 `online = false`、`latest_metrics = null` 并推送 `machine_upserted`。
+2. **重新生成 key 立即离线(`AC-13`)**:管理员调用 `POST /api/v1/admin/machines/{machine_id}/regenerate-key` 时,**不等待 30 秒离线判定窗口**,服务端在以 Close `4001` 断开旧 Agent 连接、取消未到期 30 秒离线定时器的同时,立即将该机器置为 `online = false`、`latest_metrics = null`,并**立即推送一次 `online = false` 的 `machine_upserted`**(管理端必推;若 `is_public = true` 则公开端同步推)。这样在新 key 的 Agent 连上之前,即使其他标签页改名或调整顺序,推出的 `machine_upserted` 中 `online` 也始终为 `false`,不会导致安装命令对话框提前误报"已连接"。
+3. **Agent 连接(或重连)完成 `hello` 握手(`AC-11`、`AC-13`、`AC-16`、`AC-25`)**:每当新建立的 Agent WebSocket 连接发来首条合法 `hello` 时,服务端立即更新机器静态信息与 `last_seen_at`、将其置为 `online = true`,并**总是立即推送一次 `online = true` 的 `machine_upserted`**——即使距上次断开不足 30 秒(例如重新生成 key 后快速重装、或原地升级重启 Agent 期间未曾触发 30 秒离线超时)也必定推送。
+4. **机器元数据或排序变更(`AC-10`、`AC-20`、`AC-41`)**:新建机器、修改 `name` / `sort_order`、调用 `PUT /api/v1/admin/machine-order` 批量重排(对 `sort_order` 发生变化的机器按新顺序推送),或将机器从 `is_public = false` 改为 `is_public = true`(此时公开端收到 `machine_upserted`)。
+
+#### 客户端增量更新与同值 `sort_order` 稳定排序规则(`AC-20`)
+- 服务端在列表接口(`GET /api/v1/public/machines`、`GET /api/v1/admin/machines`)与 WebSocket 首帧 `snapshot` 中统一按 `sort_order ASC, created_at ASC, id ASC` 确定性排序。常态下新建机器默认取 `MAX(sort_order) + 1`,批量调整顺序将全部机器重排为互不相同的 `1..N`。
+- `PublicMachineSummary` 不包含 `created_at`。客户端收到 `machine_upserted` 时统一按以下规则维护本地顺序:
+  1. 若 `data.machine.id` 已在本地列表中,原地替换该机器对象;若不在本地列表中(新建或刚设为公开的机器),先追加到当前列表末尾;
+  2. 随后对本地列表按 `sort_order ASC` 执行**稳定排序**——当通过 API 显式传入相同 `sort_order` 出现同值时,已在列表中的同值机器保持原有相对先后位置,新加入的同值机器排在已有同值机器之后;
+  3. 下次 WebSocket 重连收到全量 `snapshot` 或页面重新请求列表接口时,直接以服务端返回的权威顺序整体覆盖。
 
 ```json
 {

@@ -34,12 +34,13 @@ User-Agent: nanako-agent/v0.1.0 (linux; amd64)
 ### 1.3 心跳、离线判定与即时吊销(`AC-13`、`AC-14`、`AC-25`)
 - **保活机制**:Agent 每 2 秒发送一次 `realtime` 帧;面板每 10 秒发送一次 WebSocket 控制帧 `Ping`,Agent 必须在 5 秒内自动回 `Pong`。面板对连接维护 **15 秒读截止时间**(收到任何合法帧或 `Pong` 即续期 `last_seen_at`)。
 - **重连退避**:连接失败或断开后,Agent 采用带 `±20%` 随机抖动的指数退避重连:`1s → 2s → 4s → 8s → 16s → 最大 30s`(若收到 HTTP `401`,退避下限提高至 `30s` 避免无效高频撞库)。
-- **离线与恢复判定(`AC-25`)**:
-  - 连接断开后,面板保留该机器在线态直至 `now - last_seen_at >= 30s`,满 30 秒仍未重连则将机器标为 `online = false` 并通过浏览器 WebSocket 广播离线事件及 `last_seen_at`。
-  - Agent 重新连上并发送 `hello` + 首帧 `realtime` 后,面板在 **< 2 秒内**(满足 5 秒要求)恢复 `online = true` 并广播。
+- **离线与恢复判定(`AC-13`、`AC-25`)**:
+  - **普通断线 30 秒宽限期**:非吊销类连接断开后,面板保留该机器在线态直至 `now - last_seen_at >= 30s`,满 30 秒仍未重连则将机器标为 `online = false`、`latest_metrics = null`,并通过浏览器 WebSocket 广播 `online = false` 的 `machine_upserted` 事件及 `last_seen_at`。
+  - **重新生成 key 立即标离线(不等待 30 秒)**:管理员重新生成 key 时,旧凭据已永久失效、旧 Agent 不可能自动恢复;面板在主动断开旧连接并丢弃其在途消息、取消未到期 30 秒离线定时器的同时,**立即将该机器标为 `online = false`、`latest_metrics = null`,并立即向浏览器 WebSocket 广播一次 `online = false` 的 `machine_upserted`**。
+  - **新连接 `hello` 必推上线事件**:每当一条新通过握手鉴权的 Agent 连接发来首条合法 `hello` 时,面板立即更新静态信息与 `last_seen_at`、将机器置为 `online = true`,并**总是立即向浏览器 WebSocket 广播一次 `online = true` 的 `machine_upserted`**(即使距上次断开不足 30 秒也必定广播);Agent 发送首条 `hello` 后紧接着立即发送首帧 `realtime`(不等待首个 2 秒周期),确保重连后在 **< 2 秒内**(满足 `AC-25` 5 秒要求)恢复在线与实时数据。
 - **主动吊销关闭码**:
   - `4000` (`superseded`):同一机器的新连接已接管。
-  - `4001` (`key_revoked`):管理员重新生成了 key,面板在 **< 1 秒内**(满足 `AC-13` 1 分钟要求)主动断开旧连接。
+  - `4001` (`key_revoked`):管理员重新生成了 key,面板在 **< 1 秒内**(满足 `AC-13` 1 分钟要求)主动断开旧连接,同时立即将机器置为 `online = false` 并向浏览器端推送 `machine_upserted`。
   - `4002` (`machine_deleted`):管理员删除了该机器(`AC-14`)。
 
 ---
@@ -157,7 +158,8 @@ WebSocket 建连后 Agent **第一条**必须发送 `hello`;运行期间若内�
   - **挂载点清洗与超 64 项确定性截断(绝不丢弃 `realtime` 帧)**:
     1. **字段清洗截断(Agent 与服务端同规)**:`mountpoint` 剔除控制字符与 Unicode BiDi 字符、确保以 `/` 开头(为空或不以 `/` 开头时补 `/` 或回退为 `"/unknown"`),按 UTF-8 字符边界截断至 256 字符;`fs_type` 仅保留 `[A-Za-z0-9._-]`(为空回退 `"unknown"`),截断至 32 字符。
     2. **超过 64 个挂载点时的确定性取舍规则**:当真实挂载点数量 `> 64`(如多 dataset 的 ZFS / Proxmox 宿主机)时,按固定优先级排序——**根挂载点 `"/"` 始终排第 1(若存在),其余按 `total_bytes DESC` → `used_bytes DESC` → `mountpoint ASC`(字典序)稳定排序,保留前 64 项**,并将布尔字段 `disks_truncated` 设为 `true`(未超限时为 `false`)。服务端入站时执行相同兜底排序截断,并置 `disks_truncated = payload.disks_truncated || (原始项数 > 64)`,照常接收并广播该帧。
-- **网络速率与累计流量**:读取 `/proc/net/dev`,**严格排除** `lo`、`docker*`、`veth*`、`br-*`、`virbr*` 网卡(`AC-24`),其余网卡求和计算开机累计字节数与相邻采样窗口字节差速率。
+- **磁盘读写速率 `disk_read_bps` / `disk_write_bps`**:单位固定为**字节/秒(bytes/s,非 bit/s)**。读取 `/proc/diskstats`(Linux 内核扇区大小固定为 `512` 字节),仅汇总 `/sys/block/` 下的顶层块设备(天然排除子分区以避免与整盘重复计数;排除 `loop*`、`ram*`、`zram*`、`sr*`、`fd*`,以及 `/sys/block/<dev>/slaves` 非空的上层映射设备 `dm-*`/`md*` 以避免与底层物理盘重复计数),按相邻采样窗口读/写完成扇区增量 `× 512 / Δt` 求和并四舍五入为非负整数。
+- **网络速率 `net_rx_bps` / `net_tx_bps` 与累计流量 `net_rx_total_bytes` / `net_tx_total_bytes`**:读取 `/proc/net/dev`,**严格排除** `lo`、`docker*`、`veth*`、`br-*`、`virbr*` 网卡(`AC-24`),其余网卡求和计算开机累计字节数(bytes)与相邻采样窗口字节差速率(单位固定为**字节/秒,bytes/s,非 bit/s**,四舍五入为非负整数)。
 
 ### 3.3 `metrics_batch` — 30 秒时序指标点上报与补传(`AC-26`、`AC-27`)
 Agent 在每个 `bucket_ts % 30 == 0` 的对齐窗口结束时生成一条 30 秒聚合样本(取该 30 秒内 2 秒采样的均值),放入环形缓冲区并发送 `metrics_batch`:
@@ -196,7 +198,7 @@ Agent 在每个 `bucket_ts % 30 == 0` 的对齐窗口结束时生成一条 30 �
 ```
 
 - 在线常态下 `points` 每次含 1 条;断线重连补传时按 `bucket_ts` 升序打包,单批最多 **120 条**(即 60 分钟数据一次即可传完)。
-- `bucket_ts` 必须满足 `bucket_ts % 30 == 0`。
+- `bucket_ts` 必须满足 `bucket_ts % 30 == 0`;`disk_read_bps`、`disk_write_bps`、`net_rx_bps`、`net_tx_bps` 的单位均为**字节/秒(bytes/s,非 bit/s)**。
 
 ### 3.4 `ping_batch` — 每分钟 Ping 探测结果上报与补传(`AC-34`、`AC-35`、`AC-36`、`AC-26`)
 Agent 对生效目标列表中每个目标每秒独立发起 1 次探测(单次超时 **1000 ms**;TCP 目标测量 `TCP 建连成功` 耗时并立即关闭连接,连接拒绝/超时/DNS 失败均记入 `loss_count`)。每到 `bucket_ts % 60 == 0` 汇总上一分钟结果发送 `ping_batch`:
