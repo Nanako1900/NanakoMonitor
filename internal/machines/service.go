@@ -26,6 +26,7 @@ const (
 	defaultBrowserReadTimeout  = 45 * time.Second
 	defaultWSWriteTimeout      = 10 * time.Second
 	defaultDeleteBatchSize     = 10000
+	deleteCleanupTimeout       = 2 * time.Minute
 )
 
 // Config configures the machine management, agent WebSocket, and browser WebSocket service.
@@ -90,9 +91,11 @@ type Service struct {
 	adminSubs      map[*browserClient]struct{}
 	adminBySession map[string]map[*browserClient]struct{}
 
-	// Test-only hook invoked right after HTTP Bearer key DB lookup succeeds and before
-	// WebSocket registration, allowing deterministic reproduction of the NNK-20 race window.
-	testHookAfterAgentKeyLookup func(machineID string)
+	// Test-only hooks (nil in production) for deterministic race/interleaving regression tests.
+	testHookAfterAgentKeyLookup   func(machineID string)
+	testHookBeforeBroadcast       func(eventType string, machineID string)
+	testHookAfterBrowserWSUpgrade func(isAdmin bool)
+	testHookBeforeDeletePurge     func(machineID string)
 }
 
 // NewService constructs and initializes a machine management & live WebSocket Service.
@@ -208,6 +211,7 @@ func (s *Service) ResumePendingDeletions(ctx context.Context) error {
 
 // Close shuts down active offline timers and active agent/browser WebSocket connections.
 func (s *Service) Close() {
+	s.keyMu.Lock()
 	s.mu.Lock()
 	s.closed = true
 	var agentConns []*agentConn
@@ -223,6 +227,7 @@ func (s *Service) Close() {
 		}
 	}
 	s.mu.Unlock()
+	s.keyMu.Unlock()
 
 	for _, ac := range agentConns {
 		ac.closeWithCode(1001, "going_away")
@@ -299,7 +304,6 @@ func (s *Service) CreateMachine(ctx context.Context, params CreateMachineParams)
 		online:         false,
 	}
 	s.mu.Unlock()
-	s.keyMu.Unlock()
 
 	row := machineRow{
 		ID:           id,
@@ -313,6 +317,7 @@ func (s *Service) CreateMachine(ctx context.Context, params CreateMachineParams)
 	}
 	view := s.toAdminMachine(row)
 	s.notifyMachineUpserted(view)
+	s.keyMu.Unlock()
 
 	return MachineKeyIssuedResponse{
 		Machine:        view,
@@ -416,6 +421,9 @@ func (s *Service) UpdateMachine(ctx context.Context, machineID string, params Up
 
 	nowUnix := s.cfg.Now().UTC().Unix()
 
+	s.keyMu.Lock()
+	defer s.keyMu.Unlock()
+
 	tx, err := s.store.Writer.BeginTx(ctx, nil)
 	if err != nil {
 		return AdminMachine{}, fmt.Errorf("begin update machine tx: %w", err)
@@ -468,6 +476,9 @@ func (s *Service) UpdateMachine(ctx context.Context, machineID string, params Up
 	s.mu.Unlock()
 
 	view := s.toAdminMachine(existing)
+	if hook := s.getTestHookBeforeBroadcast(); hook != nil {
+		hook("update_machine", machineID)
+	}
 	if wasPublic && !existing.IsPublic {
 		// Machine became private: admin WS receives machine_upserted (is_public: false);
 		// public WS immediately receives machine_removed (openapi.yaml & browser-ws-protocol.md §2.4).
@@ -508,6 +519,9 @@ func (s *Service) ReorderMachines(ctx context.Context, machineIDs []string) (Adm
 	}
 
 	nowUnix := s.cfg.Now().UTC().Unix()
+
+	s.keyMu.Lock()
+	defer s.keyMu.Unlock()
 
 	tx, err := s.store.Writer.BeginTx(ctx, nil)
 	if err != nil {
@@ -677,14 +691,17 @@ func (s *Service) RegenerateKey(ctx context.Context, machineID string) (MachineK
 	rt.online = false
 	rt.latestMetrics = nil
 	s.mu.Unlock()
+
+	// Enqueue machine_upserted(online=false) inside keyMu so no prior online=true broadcast
+	// can ever overtake key rotation; close the revoked Agent socket AFTER releasing keyMu
+	// so no network write occurs while holding any lock.
+	view := s.toAdminMachine(row)
+	s.notifyMachineUpserted(view)
 	s.keyMu.Unlock()
 
 	if oldConn != nil {
 		oldConn.closeWithCode(protocol.CloseKeyRevoked, protocol.ReasonKeyRevoked)
 	}
-
-	view := s.toAdminMachine(row)
-	s.notifyMachineUpserted(view)
 
 	return MachineKeyIssuedResponse{
 		Machine:        view,
@@ -769,16 +786,27 @@ func (s *Service) DeleteMachine(ctx context.Context, machineID string) error {
 		delete(s.runtime, machineID)
 	}
 	s.mu.Unlock()
+
+	// Step 2: Enqueue machine_removed inside keyMu (non-blocking channel send) to preserve
+	// strict event ordering with snapshot/upsert/realtime; close active Agent WS with 4002
+	// after releasing keyMu so no network I/O runs under locks.
+	s.notifyMachineRemoved(machineID, wasPublic)
 	s.keyMu.Unlock()
 
-	// Step 2: Immediately close active Agent WS with 4002 and broadcast machine_removed.
 	if oldConn != nil {
 		oldConn.closeWithCode(protocol.CloseMachineDeleted, protocol.ReasonMachineDeleted)
 	}
-	s.notifyMachineRemoved(machineID, wasPublic)
+
+	if hook := s.getTestHookBeforeDeletePurge(); hook != nil {
+		hook(machineID)
+	}
 
 	// Step 3: Batch-delete all 6 WITHOUT ROWID time-series tables and physically remove machines row.
-	if err := s.purgeTombstonedMachineData(ctx, machineID); err != nil {
+	// Use an independent context detached from HTTP client cancellation so a client disconnect
+	// after Step 1 committed the tombstone cannot abort cleanup with a 500 error.
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deleteCleanupTimeout)
+	defer cancel()
+	if err := s.purgeTombstonedMachineData(cleanupCtx, machineID); err != nil {
 		return err
 	}
 	return nil

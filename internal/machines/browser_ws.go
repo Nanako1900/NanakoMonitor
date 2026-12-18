@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -59,6 +60,7 @@ type browserClient struct {
 
 	sendCh  chan []byte
 	doneCh  chan struct{}
+	evicted atomic.Bool
 	writeMu sync.Mutex
 	closed  bool
 }
@@ -72,8 +74,11 @@ func (c *browserClient) enqueue(raw []byte) {
 	select {
 	case c.sendCh <- raw:
 	default:
-		// Slow subscriber fell behind >256 frames; disconnect so client reconnects and resyncs via snapshot.
-		c.closeWithCode(websocket.CloseGoingAway, "slow_consumer")
+		// Slow subscriber fell behind >256 frames; disconnect asynchronously outside caller
+		// locks so state/broadcast mutexes never block on network writes.
+		if c.evicted.CompareAndSwap(false, true) {
+			go c.closeWithCode(websocket.CloseGoingAway, "slow_consumer")
+		}
 	}
 }
 
@@ -124,38 +129,18 @@ func (s *Service) HandlePublicWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	snapResp, err := s.ListPublicMachines(r.Context())
-	if err != nil {
-		s.logger.ErrorContext(r.Context(), "build public ws snapshot failed", slog.Any("error", err))
-		writeErrorJSON(w, http.StatusInternalServerError, "INTERNAL_ERROR", "初始化实时订阅失败", nil)
-		return
-	}
-	snapBytes, err := json.Marshal(BrowserEventEnvelope{
-		Type: "snapshot",
-		TS:   snapResp.ServerTime,
-		Data: struct {
-			Machines []PublicMachineSummary `json:"machines"`
-		}{
-			Machines: snapResp.Machines,
-		},
-	})
-	if err != nil {
-		writeErrorJSON(w, http.StatusInternalServerError, "INTERNAL_ERROR", "初始化实时订阅失败", nil)
-		return
-	}
-
 	wsConn, err := browserWSUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		s.logger.DebugContext(r.Context(), "public websocket upgrade failed", slog.Any("error", err))
 		return
 	}
 
-	client := s.newBrowserClient(wsConn, false, auth.Session{})
-	// Enqueue snapshot at position 0 BEFORE registering in s.publicSubs so snapshot is strictly the first frame.
-	client.sendCh <- snapBytes
+	if hook := s.getTestHookAfterBrowserWSUpgrade(); hook != nil {
+		hook(false)
+	}
 
-	if !s.registerBrowserClient(client) {
-		client.closeWithCode(websocket.CloseGoingAway, "going_away")
+	client, ok := s.subscribeBrowserClientWithSnapshot(r.Context(), wsConn, false, auth.Session{})
+	if !ok {
 		return
 	}
 	defer s.unregisterBrowserClient(client)
@@ -181,38 +166,18 @@ func (s *Service) HandleAdminWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	snapResp, err := s.ListAdminMachines(r.Context())
-	if err != nil {
-		s.logger.ErrorContext(r.Context(), "build admin ws snapshot failed", slog.Any("error", err))
-		writeErrorJSON(w, http.StatusInternalServerError, "INTERNAL_ERROR", "初始化实时订阅失败", nil)
-		return
-	}
-	snapBytes, err := json.Marshal(BrowserEventEnvelope{
-		Type: "snapshot",
-		TS:   snapResp.ServerTime,
-		Data: struct {
-			Machines []AdminMachine `json:"machines"`
-		}{
-			Machines: snapResp.Machines,
-		},
-	})
-	if err != nil {
-		writeErrorJSON(w, http.StatusInternalServerError, "INTERNAL_ERROR", "初始化实时订阅失败", nil)
-		return
-	}
-
 	wsConn, err := browserWSUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		s.logger.DebugContext(r.Context(), "admin websocket upgrade failed", slog.Any("error", err))
 		return
 	}
 
-	client := s.newBrowserClient(wsConn, true, sess)
-	// Enqueue snapshot at position 0 BEFORE registering in s.adminSubs so snapshot is strictly the first frame.
-	client.sendCh <- snapBytes
+	if hook := s.getTestHookAfterBrowserWSUpgrade(); hook != nil {
+		hook(true)
+	}
 
-	if !s.registerBrowserClient(client) {
-		client.closeWithCode(websocket.CloseGoingAway, "going_away")
+	client, ok := s.subscribeBrowserClientWithSnapshot(r.Context(), wsConn, true, sess)
+	if !ok {
 		return
 	}
 	defer s.unregisterBrowserClient(client)
@@ -289,28 +254,80 @@ func (s *Service) newBrowserClient(wsConn *websocket.Conn, isAdmin bool, sess au
 	}
 }
 
-func (s *Service) registerBrowserClient(c *browserClient) bool {
+// subscribeBrowserClientWithSnapshot atomically generates the initial snapshot, places it at
+// index 0 of client.sendCh, and registers client into publicSubs/adminSubs under s.keyMu
+// AFTER WebSocket Upgrade has already completed. Because all state mutations and incremental
+// WS broadcasts also hold s.keyMu, zero events (such as machine_removed during handshake)
+// can ever be lost or reordered ahead of snapshot, and no network writes run inside keyMu.
+func (s *Service) subscribeBrowserClientWithSnapshot(ctx context.Context, wsConn *websocket.Conn, isAdmin bool, sess auth.Session) (*browserClient, bool) {
+	client := s.newBrowserClient(wsConn, isAdmin, sess)
+
+	s.keyMu.Lock()
 	s.mu.RLock()
 	closed := s.closed
 	s.mu.RUnlock()
 	if closed {
-		return false
+		s.keyMu.Unlock()
+		client.closeWithCode(websocket.CloseGoingAway, "going_away")
+		return nil, false
 	}
 
+	var snapBytes []byte
+	var err error
+	if isAdmin {
+		var snapResp AdminMachineListResponse
+		snapResp, err = s.ListAdminMachines(ctx)
+		if err == nil {
+			snapBytes, err = json.Marshal(BrowserEventEnvelope{
+				Type: "snapshot",
+				TS:   snapResp.ServerTime,
+				Data: struct {
+					Machines []AdminMachine `json:"machines"`
+				}{
+					Machines: snapResp.Machines,
+				},
+			})
+		}
+	} else {
+		var snapResp PublicMachineListResponse
+		snapResp, err = s.ListPublicMachines(ctx)
+		if err == nil {
+			snapBytes, err = json.Marshal(BrowserEventEnvelope{
+				Type: "snapshot",
+				TS:   snapResp.ServerTime,
+				Data: struct {
+					Machines []PublicMachineSummary `json:"machines"`
+				}{
+					Machines: snapResp.Machines,
+				},
+			})
+		}
+	}
+	if err != nil {
+		s.keyMu.Unlock()
+		s.logger.ErrorContext(ctx, "build browser ws snapshot failed", slog.Any("error", err))
+		client.closeWithCode(websocket.CloseInternalServerErr, "internal_error")
+		return nil, false
+	}
+
+	client.sendCh <- snapBytes
+
 	s.browserMu.Lock()
-	defer s.browserMu.Unlock()
-	if c.isAdmin {
-		s.adminSubs[c] = struct{}{}
-		set, ok := s.adminBySession[c.sessionTokenHash]
+	if isAdmin {
+		s.adminSubs[client] = struct{}{}
+		set, ok := s.adminBySession[client.sessionTokenHash]
 		if !ok {
 			set = make(map[*browserClient]struct{})
-			s.adminBySession[c.sessionTokenHash] = set
+			s.adminBySession[client.sessionTokenHash] = set
 		}
-		set[c] = struct{}{}
+		set[client] = struct{}{}
 	} else {
-		s.publicSubs[c] = struct{}{}
+		s.publicSubs[client] = struct{}{}
 	}
-	return true
+	s.browserMu.Unlock()
+	s.keyMu.Unlock()
+
+	return client, true
 }
 
 func (s *Service) unregisterBrowserClient(c *browserClient) {
@@ -525,20 +542,16 @@ func (s *Service) broadcastPublicFrame(env BrowserEventEnvelope) {
 		s.browserMu.RUnlock()
 		return
 	}
-	subs := make([]*browserClient, 0, len(s.publicSubs))
-	for c := range s.publicSubs {
-		subs = append(subs, c)
-	}
-	s.browserMu.RUnlock()
-
 	raw, err := json.Marshal(env)
 	if err != nil {
+		s.browserMu.RUnlock()
 		s.logger.Error("marshal public browser ws frame failed", slog.Any("error", err))
 		return
 	}
-	for _, c := range subs {
+	for c := range s.publicSubs {
 		c.enqueue(raw)
 	}
+	s.browserMu.RUnlock()
 }
 
 func (s *Service) broadcastAdminFrame(env BrowserEventEnvelope) {
@@ -547,18 +560,14 @@ func (s *Service) broadcastAdminFrame(env BrowserEventEnvelope) {
 		s.browserMu.RUnlock()
 		return
 	}
-	subs := make([]*browserClient, 0, len(s.adminSubs))
-	for c := range s.adminSubs {
-		subs = append(subs, c)
-	}
-	s.browserMu.RUnlock()
-
 	raw, err := json.Marshal(env)
 	if err != nil {
+		s.browserMu.RUnlock()
 		s.logger.Error("marshal admin browser ws frame failed", slog.Any("error", err))
 		return
 	}
-	for _, c := range subs {
+	for c := range s.adminSubs {
 		c.enqueue(raw)
 	}
+	s.browserMu.RUnlock()
 }

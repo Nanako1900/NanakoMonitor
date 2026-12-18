@@ -96,6 +96,48 @@ func (s *Service) SetTestHookAfterAgentKeyLookup(fn func(machineID string)) {
 	s.mu.Unlock()
 }
 
+// SetTestHookBeforeBroadcast installs a test-only callback invoked inside keyMu after
+// state is updated and right before enqueuing a browser WS broadcast frame.
+func (s *Service) SetTestHookBeforeBroadcast(fn func(eventType string, machineID string)) {
+	s.mu.Lock()
+	s.testHookBeforeBroadcast = fn
+	s.mu.Unlock()
+}
+
+func (s *Service) getTestHookBeforeBroadcast() func(string, string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.testHookBeforeBroadcast
+}
+
+// SetTestHookAfterBrowserWSUpgrade installs a test-only callback invoked right after
+// HTTP 101 WebSocket Upgrade completes and before snapshot + subscription registration.
+func (s *Service) SetTestHookAfterBrowserWSUpgrade(fn func(isAdmin bool)) {
+	s.mu.Lock()
+	s.testHookAfterBrowserWSUpgrade = fn
+	s.mu.Unlock()
+}
+
+func (s *Service) getTestHookAfterBrowserWSUpgrade() func(bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.testHookAfterBrowserWSUpgrade
+}
+
+// SetTestHookBeforeDeletePurge installs a test-only callback invoked in DeleteMachine
+// after Step 1 tombstone commit and before Step 3 batch purge.
+func (s *Service) SetTestHookBeforeDeletePurge(fn func(machineID string)) {
+	s.mu.Lock()
+	s.testHookBeforeDeletePurge = fn
+	s.mu.Unlock()
+}
+
+func (s *Service) getTestHookBeforeDeletePurge() func(string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.testHookBeforeDeletePurge
+}
+
 func (s *Service) getTestHookAfterAgentKeyLookup() func(string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -472,11 +514,15 @@ func (s *Service) handleAgentHello(ctx context.Context, ac *agentConn, env proto
 	s.mu.Unlock()
 
 	view := s.toAdminMachine(row)
-	s.keyMu.Unlock()
-
+	if hook := s.getTestHookBeforeBroadcast(); hook != nil {
+		hook("hello", ac.machineID)
+	}
 	// Per browser-ws-protocol.md §2.3 item 3 & ADR-0001: ALWAYS push online=true machine_upserted
 	// upon valid hello (even if reconnected within the 30-second offline grace window).
+	// Enqueued while still holding keyMu (non-blocking channel send; zero network writes under lock)
+	// so RegenerateKey can never enqueue online=false before this online=true frame.
 	s.notifyMachineUpserted(view)
+	s.keyMu.Unlock()
 
 	if err := ac.writeEnvelope(protocol.TypeWelcome, nowUnix, protocol.WelcomePayload{
 		MachineID:           ac.machineID,
@@ -523,10 +569,15 @@ func (s *Service) handleAgentRealtime(ac *agentConn, env protocol.Envelope) bool
 	}
 	nowUnix := s.cfg.Now().UTC().Unix()
 
+	// Hold keyMu across runtime update + non-blocking broadcast enqueue so in-flight realtime
+	// frames cannot emit online=true after RegenerateKey or leak to public WS after UpdateMachine
+	// flips is_public to false.
+	s.keyMu.Lock()
 	s.mu.Lock()
 	rt, ok := s.runtime[ac.machineID]
 	if !ok || rt.deleting || rt.activeConn != ac || subtle.ConstantTimeCompare([]byte(rt.currentKeyHash), []byte(ac.authKeyHash)) != 1 {
 		s.mu.Unlock()
+		s.keyMu.Unlock()
 		return false
 	}
 	rt.latestMetrics = cloneRealtimeMetricsPtr(&sanitized)
@@ -535,7 +586,11 @@ func (s *Service) handleAgentRealtime(ac *agentConn, env protocol.Envelope) bool
 	isPublic := rt.isPublic
 	s.mu.Unlock()
 
+	if hook := s.getTestHookBeforeBroadcast(); hook != nil {
+		hook("realtime", ac.machineID)
+	}
 	s.notifyRealtime(ac.machineID, isPublic, formatRFC3339(nowUnix), sanitized)
+	s.keyMu.Unlock()
 	return true
 }
 
@@ -691,6 +746,9 @@ func (s *Service) onAgentConnDisconnected(ac *agentConn) {
 }
 
 func (s *Service) onOfflineGraceExpired(machineID string, gen uint64) {
+	s.keyMu.Lock()
+	defer s.keyMu.Unlock()
+
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
