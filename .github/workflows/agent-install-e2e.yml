@@ -1,0 +1,49 @@
+name: Agent Install E2E
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-install-e2e-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  install-e2e:
+    name: Agent Install E2E
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.26.x'
+          check-latest: true
+          cache: true
+
+      - name: Run agent install end-to-end suite
+        env:
+          E2E_VERSION: v0.0.0-e2e
+          E2E_UPGRADE_VERSION: v0.0.1-e2e
+          E2E_WORK_DIR: bin/e2e
+          E2E_PANEL_PORT: '18080'
+          E2E_RELEASE_PORT: '18081'
+          E2E_OAUTH_PORT: '18082'
+        run: >-
+          ./scripts/ci/test-agent-install-e2e.sh
+          --version "$E2E_VERSION"
+          --upgrade-version "$E2E_UPGRADE_VERSION"
+          --work-dir "$E2E_WORK_DIR"
+          --panel-port "$E2E_PANEL_PORT"
+          --release-port "$E2E_RELEASE_PORT"
+          --oauth-port "$E2E_OAUTH_PORT"
