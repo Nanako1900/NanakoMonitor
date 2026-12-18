@@ -1,0 +1,57 @@
+import { cleanup, render } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import uPlot from 'uplot';
+import { Chart } from './Chart';
+import type { ChartModel, ChartSeries } from './series';
+
+const plots: { seriesCount: number; setData: ReturnType<typeof vi.fn>; destroy: ReturnType<typeof vi.fn> }[] = [];
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const series = (label: string): ChartSeries => ({ label, color: 1, dashed: false, values: [1, 2], text: () => '' });
+const model = (labels: string[]): ChartModel => ({
+  title: 'CPU 使用率',
+  label: 'CPU 使用率',
+  window: { range: '1h', from: 0, to: 60, step: 30 },
+  yKind: 'percent',
+  timestamps: [0, 30],
+  series: labels.map(series),
+});
+
+it('序列个数变化时重建图表,不把新数据塞给旧实例;个数不变时只更新数据', () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(private callback: (entries: { isIntersecting: boolean }[]) => void) {}
+      observe() {
+        this.callback([{ isIntersecting: true }]);
+      }
+      disconnect() {}
+    },
+  );
+  vi.mocked(uPlot).mockImplementation(function (options: uPlot.Options) {
+    const plot = {
+      seriesCount: options.series.length - 1,
+      setData: vi.fn(),
+      destroy: vi.fn(),
+      over: document.createElement('div'),
+    };
+    plots.push(plot);
+    return plot as unknown as uPlot;
+  } as never);
+
+  const { rerender } = render(<Chart model={model(['CPU', '峰值'])} refreshing={false} />);
+  expect(plots).toHaveLength(1);
+  rerender(<Chart model={model(['CPU', '峰值'])} refreshing={false} />);
+  expect(plots).toHaveLength(1);
+  expect(plots[0].setData).toHaveBeenCalledTimes(1);
+
+  rerender(<Chart model={model(['CPU'])} refreshing={false} />);
+  expect(plots.map((p) => p.seriesCount)).toEqual([2, 1]);
+  expect(plots[0].setData).toHaveBeenCalledTimes(1);
+  expect(plots[0].destroy).toHaveBeenCalled();
+});

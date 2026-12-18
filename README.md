@@ -29,6 +29,12 @@
 │   ├── agent/                         # [待 NNK-14 添加] Agent 指标采集、环形缓冲与探测逻辑
 │   └── testutil/fakeoauth/            # [待 NNK-10 添加] //go:build testoauth 本地假 OAuth 测试服务
 ├── web/                               # React + Vite + TypeScript 前端工程，构建产物 dist/ 通过 embed.go 编入面板
+│   └── src/
+│       ├── api/                       # 契约类型、接口请求层与错误处理（公开页与后台共用）
+│       ├── live/                      # 浏览器 WebSocket 实时数据
+│       ├── charts/                    # 历史指标图与 Ping 图（uPlot）
+│       ├── components/、lib/、pages/  # 通用组件与页面框架、工具函数、页面
+│       └── mocks/                     # 按契约写的模拟后端，仅用于开发与测试，不进入生产构建
 ├── scripts/                           # [待 NNK-16 添加] install.sh / uninstall.sh 与 systemd 单元模板
 └── docs/
     ├── PRD.md                         # 产品需求与验收标准（AC-1 至 AC-52）
@@ -128,6 +134,7 @@ curl -fsS http://127.0.0.1:8080/healthz
 cd web
 npm ci
 npm run lint
+npm test
 npm run build
 cd ..
 
@@ -141,3 +148,19 @@ go test -v -race -tags testoauth ./...
 CGO_ENABLED=0 go build ./cmd/nanako-server
 CGO_ENABLED=0 go build ./cmd/nanako-agent
 ```
+
+### 前端开发
+
+在 `web/` 目录下：
+
+- `npm run dev`：请求本机 `127.0.0.1:8080` 上的面板服务端。
+- `npm run dev:mock`：使用模拟数据，不需要后端。在地址后加 `?mock=<场景>` 切换场景（同一标签页内保持，`?mock=default` 恢复）：
+
+| 场景 | 内容 |
+|---|---|
+| `default` | 在线、高占用、长名称、离线、等待连接的机器各一台 |
+| `empty` | 没有机器 |
+| `many` | 100 台机器，每台 30 个 Ping 目标 |
+| `error` / `slow` | 接口全部返回 500 / 延迟 3 秒 |
+| `ws-down` | 实时连接 3 秒后断开，随后自动恢复 |
+| `flap` / `removed` | 第一台机器 5 秒后离线再恢复 / 被移除 |
