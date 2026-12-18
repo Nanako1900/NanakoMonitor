@@ -7,6 +7,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { CopyBlock } from '../components/CopyBlock';
 import { Dialog } from '../components/Dialog';
 import { ErrorState } from '../components/ErrorState';
+import { Icon } from '../components/Icon';
 import { copyText } from '../lib/clipboard';
 import { useTitle } from '../lib/hooks';
 import { toast } from '../lib/toast';
@@ -141,6 +142,7 @@ export function Machines() {
       {!machines && !error && <ListSkeleton />}
       {machines?.length === 0 && (
         <div className="state card">
+          <Icon name="server" className="state-icon" />
           <h2>还没有机器</h2>
           <p>添加一台机器,复制安装命令到服务器上用 root 执行,几分钟内就能在这里看到它。</p>
           {addButton}
@@ -150,7 +152,10 @@ export function Machines() {
 
       {data && (
         <details className="card disclosure">
-          <summary>卸载命令</summary>
+          <summary>
+            <Icon name="chevron" />
+            卸载命令
+          </summary>
           <p>在被监控的机器上用 root 执行。卸载后这台机器在面板上显示为离线,不会自动删除。</p>
           <CopyBlock label="复制卸载命令" text={data.uninstall_command} />
         </details>

@@ -35,19 +35,22 @@ export function useNearViewport(ref: RefObject<Element | null>) {
   return near;
 }
 
-const wideQuery = () => window.matchMedia('(min-width: 768px)');
-
-/** 宽屏(≥ 768px)用表格,窄屏用卡片。 */
-export function useIsWide() {
+function useMediaQuery(query: string) {
   return useSyncExternalStore(
     (listener) => {
-      const query = wideQuery();
-      query.addEventListener('change', listener);
-      return () => query.removeEventListener('change', listener);
+      const list = window.matchMedia(query);
+      list.addEventListener('change', listener);
+      return () => list.removeEventListener('change', listener);
     },
-    () => wideQuery().matches,
+    () => window.matchMedia(query).matches,
   );
 }
+
+/** 宽屏(≥ 768px)用表格,窄屏用卡片。 */
+export const useIsWide = () => useMediaQuery('(min-width: 768px)');
+
+/** 样式表自己会跟随系统主题,只有画布需要知道主题变了。 */
+export const usePrefersDark = () => useMediaQuery('(prefers-color-scheme: dark)');
 
 /** 执行一次写操作,记录进行中和失败状态。 */
 export function useAction() {

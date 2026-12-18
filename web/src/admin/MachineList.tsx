@@ -1,5 +1,6 @@
 import { memo } from 'react';
 import type { AdminMachine } from '../api/types';
+import { Icon } from '../components/Icon';
 import { Menu } from '../components/Menu';
 import { RelativeTime } from '../components/RelativeTime';
 import { StatusBadge } from '../components/StatusBadge';
@@ -154,7 +155,7 @@ function Ip({ label, value }: { label: string; value: string | null }) {
 
 /** 用 aria-disabled 而不是 disabled:移动后焦点要留在同一个按钮上(ui-spec §8.8)。 */
 function MoveButtons({ machine: { id, name }, canMoveUp, canMoveDown, actions }: RowProps) {
-  const button = (label: string, icon: string, offset: -1 | 1, enabled: boolean) => (
+  const button = (label: string, icon: 'up' | 'down', offset: -1 | 1, enabled: boolean) => (
     <button
       type="button"
       className="button button--plain button--icon"
@@ -163,13 +164,13 @@ function MoveButtons({ machine: { id, name }, canMoveUp, canMoveDown, actions }:
       aria-disabled={!enabled}
       onClick={() => enabled && actions.move(id, offset)}
     >
-      {icon}
+      <Icon name={icon} />
     </button>
   );
   return (
     <div className="move-buttons">
-      {button('上移', '↑', -1, canMoveUp)}
-      {button('下移', '↓', 1, canMoveDown)}
+      {button('上移', 'up', -1, canMoveUp)}
+      {button('下移', 'down', 1, canMoveDown)}
     </div>
   );
 }

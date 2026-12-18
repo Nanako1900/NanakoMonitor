@@ -223,4 +223,6 @@ CGO_ENABLED=0 go build ./cmd/nanako-agent
 | `write-error` | 后台:读取正常,写操作(包括退出)返回 500 |
 | `session-error` / `no-avatar` | 后台:会话接口返回 500 / 账号没有头像 |
 
+界面有浅色和深色两套主题,跟随系统设置。改样式时两套都要看,可在浏览器开发者工具里模拟 `prefers-color-scheme`;设计变量和对比度要求见 `docs/ui-spec.md` §1。
+
 后台地址是 `/admin`。模拟环境没有登录页,跳转到 `/auth/login` 后显示"页面不存在"属于正常现象。新建机器或重新生成 key 后约 8 秒会模拟 agent 上线。修改只保存在内存里,刷新页面后复原。

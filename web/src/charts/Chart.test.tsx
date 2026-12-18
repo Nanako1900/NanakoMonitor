@@ -1,4 +1,4 @@
-import { cleanup, render } from '@testing-library/react';
+import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import uPlot from 'uplot';
 import { Chart } from './Chart';
@@ -21,7 +21,9 @@ const model = (labels: string[]): ChartModel => ({
   series: labels.map(series),
 });
 
-it('序列个数变化时重建图表,不把新数据塞给旧实例;个数不变时只更新数据', () => {
+/** 让图表实例真正创建出来,并记录在 plots 里。 */
+function stubPlots() {
+  plots.length = 0;
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   vi.stubGlobal(
     'IntersectionObserver',
@@ -43,7 +45,10 @@ it('序列个数变化时重建图表,不把新数据塞给旧实例;个数不�
     plots.push(plot);
     return plot as unknown as uPlot;
   } as never);
+}
 
+it('序列个数变化时重建图表,不把新数据塞给旧实例;个数不变时只更新数据', () => {
+  stubPlots();
   const { rerender } = render(<Chart model={model(['CPU', '峰值'])} refreshing={false} />);
   expect(plots).toHaveLength(1);
   rerender(<Chart model={model(['CPU', '峰值'])} refreshing={false} />);
@@ -53,5 +58,25 @@ it('序列个数变化时重建图表,不把新数据塞给旧实例;个数不�
   rerender(<Chart model={model(['CPU'])} refreshing={false} />);
   expect(plots.map((p) => p.seriesCount)).toEqual([2, 1]);
   expect(plots[0].setData).toHaveBeenCalledTimes(1);
+  expect(plots[0].destroy).toHaveBeenCalled();
+});
+
+it('系统切换深浅主题时重建图表,换上新主题的颜色', () => {
+  stubPlots();
+  let dark = false;
+  const listeners = new Set<() => void>();
+  vi.stubGlobal('matchMedia', () => ({
+    matches: dark,
+    addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+    removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+  }));
+
+  render(<Chart model={model(['CPU'])} refreshing={false} />);
+  expect(plots).toHaveLength(1);
+  act(() => {
+    dark = true;
+    listeners.forEach((listener) => listener());
+  });
+  expect(plots).toHaveLength(2);
   expect(plots[0].destroy).toHaveBeenCalled();
 });

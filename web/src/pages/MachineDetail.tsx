@@ -4,18 +4,18 @@ import type { HistoryRange, PublicMachineSummary, PublicPingTarget, RealtimeMetr
 import { HistorySection } from '../charts/HistorySection';
 import { DEFAULT_RANGE, isRange } from '../charts/series';
 import { ErrorState } from '../components/ErrorState';
+import { Icon } from '../components/Icon';
 import { Layout } from '../components/Layout';
 import { LiveBanner } from '../components/LiveBanner';
 import { RelativeTime } from '../components/RelativeTime';
 import { StatusBadge } from '../components/StatusBadge';
-import { UsageBar } from '../components/UsageBar';
+import { UsageBar, UsageValue } from '../components/UsageBar';
 import {
   EMPTY,
   formatBytes,
   formatCount,
   formatDateTime,
   formatLoad,
-  formatPercent,
   formatRate,
   formatUptime,
   percentOf,
@@ -136,9 +136,12 @@ function MachineBody({ machine, meta }: { machine: PublicMachineSummary; meta?: 
       </div>
       <div role="status">
         {offlineSince && (
-          <p className="banner">
-            这台机器已离线,最后在线 {formatDateTime(new Date(offlineSince))}(<RelativeTime iso={offlineSince} />)
-          </p>
+          <div className="banner">
+            <Icon name="alert" className="icon--warning" />
+            <p>
+              这台机器已离线,最后在线 {formatDateTime(new Date(offlineSince))}(<RelativeTime iso={offlineSince} />)
+            </p>
+          </div>
         )}
       </div>
       <section aria-labelledby="system-title">
@@ -185,7 +188,7 @@ function Realtime({ metrics: m }: { metrics: RealtimeMetrics }) {
   const usage = (label: string, pct: number | null, detail?: string) => (
     <>
       <p className="tile-value">
-        {formatPercent(pct)}
+        <UsageValue pct={pct} />
         {pct != null && detail && <span className="muted small">{detail}</span>}
       </p>
       <UsageBar label={label} pct={pct} />
@@ -215,18 +218,43 @@ function Realtime({ metrics: m }: { metrics: RealtimeMetrics }) {
           )}
         </Tile>
         <Tile title="磁盘读写">
-          读 {formatRate(m.disk_read_bps)} · 写 {formatRate(m.disk_write_bps)}
+          <Pairs
+            rows={[
+              ['读', formatRate(m.disk_read_bps)],
+              ['写', formatRate(m.disk_write_bps)],
+            ]}
+          />
         </Tile>
         <Tile title="网络速率">
-          ↓ {formatRate(m.net_rx_bps)} · ↑ {formatRate(m.net_tx_bps)}
+          <Pairs
+            rows={[
+              ['↓ 下行', formatRate(m.net_rx_bps)],
+              ['↑ 上行', formatRate(m.net_tx_bps)],
+            ]}
+          />
         </Tile>
-        <Tile title="累计流量">
-          ↓ {formatBytes(m.net_rx_total_bytes)} · ↑ {formatBytes(m.net_tx_total_bytes)}(开机以来)
+        <Tile title="累计流量" note="开机以来">
+          <Pairs
+            rows={[
+              ['↓ 下行', formatBytes(m.net_rx_total_bytes)],
+              ['↑ 上行', formatBytes(m.net_tx_total_bytes)],
+            ]}
+          />
         </Tile>
         <Tile title="连接与进程">
-          TCP {formatCount(m.tcp_conns)} · UDP {formatCount(m.udp_conns)} · 进程 {formatCount(m.process_count)}
+          <Pairs
+            rows={[
+              ['TCP', formatCount(m.tcp_conns)],
+              ['UDP', formatCount(m.udp_conns)],
+              ['进程', formatCount(m.process_count)],
+            ]}
+          />
         </Tile>
-        <Tile title="运行时长">{formatUptime(m.uptime_seconds)}</Tile>
+        <Tile title="运行时长">
+          <p className="tile-value">
+            <strong>{formatUptime(m.uptime_seconds)}</strong>
+          </p>
+        </Tile>
       </div>
 
       <div className="card mounts">
@@ -257,6 +285,19 @@ function Realtime({ metrics: m }: { metrics: RealtimeMetrics }) {
   );
 }
 
+function Pairs({ rows }: { rows: [label: string, value: string][] }) {
+  return (
+    <dl className="tile-pairs">
+      {rows.map(([label, value]) => (
+        <div key={label}>
+          <dt>{label}</dt>
+          <dd>{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 function Tile({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
   return (
     <div className="card tile">
@@ -273,7 +314,7 @@ function DetailSkeleton() {
       <div className="skeleton skeleton-title" />
       <div className="skeleton skeleton-block" />
       <div className="tiles">
-        {[0, 1, 2].map((i) => (
+        {Array.from({ length: 8 }, (_, i) => (
           <div key={i} className="skeleton skeleton-block" />
         ))}
       </div>
