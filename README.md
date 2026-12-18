@@ -25,8 +25,9 @@
 │   │       └── 001_initial_schema.sql # 全部 12 张表与索引定义（对齐 docs/contracts/data-model.md §2）
 │   ├── server/                        # HTTP 路由、/healthz 与嵌入式前端静态资源分发
 │   ├── version/                       # 编译期注入版本号（默认 v0.1.0）
+│   ├── protocol/                      # Agent 与面板共用的 WebSocket 协议消息类型与双端清洗截断规则
 │   ├── auth/                          # [待 NNK-10 添加] Nanako OAuth 登录、会话与管理 API 鉴权中间件
-│   ├── agent/                         # [待 NNK-14 添加] Agent 指标采集、环形缓冲与探测逻辑
+│   ├── agent/                         # Agent 指标采集、60 分钟环形缓冲与 WebSocket 上报补传
 │   └── testutil/fakeoauth/            # [待 NNK-10 添加] //go:build testoauth 本地假 OAuth 测试服务
 ├── web/                               # React + Vite + TypeScript 前端工程，构建产物 dist/ 通过 embed.go 编入面板
 ├── scripts/                           # [待 NNK-16 添加] install.sh / uninstall.sh 与 systemd 单元模板
@@ -100,6 +101,18 @@ curl -fsS http://127.0.0.1:8080/healthz
 | `TRUSTED_PROXIES` | 否 | `127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | 信任的反向代理（如 Coolify Traefik）IP/CIDR 列表，逗号分隔；设为 `none` 时不信任任何转发头。 |
 | `NANAKO_OAUTH_BASE_URL` | 否 | `https://api.nanako.org` | Nanako OAuth 服务根地址。默认仅允许官方地址 `https://api.nanako.org` 或 `https://www.nanako.org`（仅裁剪单个可选尾 `/` 后精确全等比较）；配置为其他地址时面板默认拒绝启动，除非同时显式开启 `NANAKO_TEST_MODE=true`。 |
 | `NANAKO_TEST_MODE` | 否 | `false` | **严禁在生产环境开启**。仅在本地或 CI 自动化测试中设为 `true` 以允许连接本地假 OAuth 服务，开启后启动日志会输出测试模式警告。 |
+
+### Agent 环境变量与运行参数
+
+被监控机器上的 `nanako-agent` 默认从进程环境变量或 `/etc/nanako-monitor/agent.env`（`systemd` `EnvironmentFile`，权限 `0600`）读取配置，不将明文 Key 放在命令行参数中（对应 `docs/contracts/agent-install.md` §3.2）：
+
+| 变量名 / 参数 | 必填 | 默认值 | 说明 |
+|---|---|---|---|
+| `NANAKO_SERVER_URL`（或 `--server`） | 是 | — | 面板根地址（如 `https://monitor.example.com`），Agent 自动映射为 `wss://<host>/api/v1/agent/ws`。默认拒绝 `http://` / `ws://`。 |
+| `NANAKO_AGENT_KEY` | 是 | — | 该机器独立的 Agent Key（通过 `Authorization: Bearer` 握手鉴权，绝不写入日志）。 |
+| `NANAKO_INSECURE_HTTP`（或 `--insecure-http`） | 否 | `false` | **仅本地/CI 测试使用**。显式开启后才允许连接 `http://` / `ws://` 地址。 |
+| `--env-file <path>` | 否 | `/etc/nanako-monitor/agent.env`（环境变量未设置且文件存在时自动读取） | 指定环境配置文件路径。 |
+| `--version` | 否 | — | 打印 `nanako-agent` 版本号并退出。 |
 
 ---
 
