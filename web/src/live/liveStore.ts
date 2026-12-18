@@ -11,19 +11,28 @@ export interface LiveState<M> {
   synced: boolean;
   /** 连接断开超过 3 秒。 */
   disconnected: boolean;
+  /** shouldRetry 判定不再自动重连,等用户点"重试"。 */
+  rejected: boolean;
+}
+
+interface LiveOptions {
+  /** 连接断开后是否继续重连,不传时总是重连。opened 表示这条连接曾成功打开。 */
+  shouldRetry?: (close: { code: number; opened: boolean }) => Promise<boolean>;
 }
 
 export type LiveStore<M extends PublicMachineSummary> = ReturnType<typeof createLiveStore<M>>;
 
 /** 一个 WebSocket 端点对应一个 store,整个应用只保持一条连接(ui-spec §3.7)。 */
-export function createLiveStore<M extends PublicMachineSummary>(path: string) {
-  const initial: LiveState<M> = { machines: null, synced: false, disconnected: false };
+export function createLiveStore<M extends PublicMachineSummary>(path: string, { shouldRetry }: LiveOptions = {}) {
+  const initial: LiveState<M> = { machines: null, synced: false, disconnected: false, rejected: false };
   let state = initial;
   const listeners = new Set<() => void>();
+  const upsertListeners = new Set<(machine: M) => void>();
 
   let socket: WebSocket | null = null;
   let fresh = false; // 当前这条连接已收到 snapshot
   let failures = 0;
+  let run = 0; // 每次主动断开加 1,让还在等 shouldRetry 的旧连接失效
   let retryTimer: number | undefined;
   let noticeTimer: number | undefined;
 
@@ -47,21 +56,44 @@ export function createLiveStore<M extends PublicMachineSummary>(path: string) {
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     const current = new WebSocket(url);
     socket = current;
+    let opened = false;
     current.onopen = () => {
+      opened = true;
       if (socket === current) clearNotice();
     };
     current.onmessage = (event) => {
       if (socket === current) receive(event.data);
     };
-    current.onclose = () => {
+    current.onclose = (event) => {
       if (socket !== current) return;
       socket = null;
       fresh = false;
       watchDisconnect();
       const delay = RETRY_DELAYS[Math.min(failures, RETRY_DELAYS.length - 1)];
       failures += 1;
-      retryTimer = window.setTimeout(connect, delay);
+      const reconnect = () => {
+        retryTimer = window.setTimeout(connect, delay);
+      };
+      if (!shouldRetry) return reconnect();
+      const closedRun = run;
+      void shouldRetry({ code: event.code, opened }).then((retry) => {
+        if (run !== closedRun) return;
+        if (retry) reconnect();
+        else setState({ rejected: true });
+      });
     };
+  }
+
+  function disconnect() {
+    const closing = socket;
+    socket = null;
+    run += 1;
+    closing?.close(1000);
+    window.clearTimeout(retryTimer);
+    window.clearTimeout(noticeTimer);
+    retryTimer = noticeTimer = undefined;
+    fresh = false;
+    failures = 0;
   }
 
   function receive(raw: unknown) {
@@ -88,6 +120,7 @@ export function createLiveStore<M extends PublicMachineSummary>(path: string) {
       }
       case 'machine_upserted':
         setState({ machines: upsertMachine(machines, message.data.machine) });
+        upsertListeners.forEach((listener) => listener(message.data.machine));
         break;
       case 'machine_removed': {
         const { machine_id } = message.data;
@@ -111,15 +144,31 @@ export function createLiveStore<M extends PublicMachineSummary>(path: string) {
       connect();
     },
     stop() {
-      const closing = socket;
-      socket = null;
-      closing?.close(1000);
-      window.clearTimeout(retryTimer);
-      window.clearTimeout(noticeTimer);
-      retryTimer = noticeTimer = undefined;
-      fresh = false;
-      failures = 0;
+      disconnect();
       setState(initial);
+    },
+    /** 主动断开但保留已有数据,start 后继续。 */
+    pause() {
+      disconnect();
+      setState({ disconnected: false, rejected: false });
+    },
+    /** rejected 之后由用户触发的重新连接。 */
+    retry() {
+      if (!state.rejected) return;
+      failures = 0;
+      setState({ rejected: false });
+      connect();
+    },
+    /** 把写操作的结果并入机器表,不用等服务端推送。还没有机器表时忽略,免得残缺的表被当成全部。 */
+    update(change: (machines: M[]) => M[]) {
+      if (state.machines) setState({ machines: change(state.machines) });
+    },
+    /** 只在服务端推来 machine_upserted 时触发。 */
+    onUpserted(listener: (machine: M) => void) {
+      upsertListeners.add(listener);
+      return () => {
+        upsertListeners.delete(listener);
+      };
     },
     /** 用列表接口的结果填充;当前连接的 snapshot 更新,已收到时忽略。 */
     seed(machines: M[]) {

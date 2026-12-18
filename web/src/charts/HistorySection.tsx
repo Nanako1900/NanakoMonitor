@@ -15,6 +15,8 @@ interface HistorySectionProps {
   api: Pick<typeof publicApi, 'getMetrics' | 'getPing'>;
   range: HistoryRange;
   onRangeChange: (range: HistoryRange) => void;
+  /** 目标 id → 地址,只有后台传入;需要引用稳定 */
+  addresses?: ReadonlyMap<string, string>;
 }
 
 /** 历史指标图与 ping 图,共用一个时间范围切换器。实时数据每 2 秒更新一次,用 memo 避免跟着重绘。 */
@@ -23,6 +25,7 @@ export const HistorySection = memo(function HistorySection({
   api,
   range,
   onRangeChange,
+  addresses,
 }: HistorySectionProps) {
   const pollMs = range === '1h' ? 60_000 : undefined;
   const loadMetrics = useCallback((s: AbortSignal) => api.getMetrics(machineId, range, s), [api, machineId, range]);
@@ -73,7 +76,13 @@ export const HistorySection = memo(function HistorySection({
           <div className="chart-grid">
             {targets && pingWindow
               ? targets.map((target) => (
-                  <PingChart key={target.target_id} target={target} window={pingWindow} refreshing={ping.loading} />
+                  <PingChart
+                    key={target.target_id}
+                    target={target}
+                    address={addresses?.get(target.target_id)}
+                    window={pingWindow}
+                    refreshing={ping.loading}
+                  />
                 ))
               : Array.from({ length: 2 }, (_, i) => <ChartSkeleton key={i} />)}
           </div>
@@ -91,10 +100,12 @@ function precision(metricsStep?: number, pingStep?: number) {
 
 function PingChart({
   target,
+  address,
   window,
   refreshing,
 }: {
   target: TargetPingHistory;
+  address?: string;
   window: TimeWindow;
   refreshing: boolean;
 }) {
@@ -110,6 +121,7 @@ function PingChart({
           <span className="chart-summary">
             平均延迟 {latency} · 丢包 {loss}
           </span>
+          {address && <span className="chart-address">{address}</span>}
         </>
       }
     />

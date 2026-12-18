@@ -1,6 +1,6 @@
-import { useCallback, useEffect, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, type ReactNode } from 'react';
 import { publicApi } from '../api/public';
-import type { HistoryRange, PublicMachineSummary, RealtimeMetrics, SystemInfo } from '../api/types';
+import type { HistoryRange, PublicMachineSummary, PublicPingTarget, RealtimeMetrics, SystemInfo } from '../api/types';
 import { HistorySection } from '../charts/HistorySection';
 import { DEFAULT_RANGE, isRange } from '../charts/series';
 import { ErrorState } from '../components/ErrorState';
@@ -23,53 +23,89 @@ import {
 import { useTitle } from '../lib/hooks';
 import { Link, navigate, useLocation } from '../lib/router';
 import { useRequest } from '../lib/useRequest';
-import { useLive } from '../live/liveStore';
+import { useLive, type LiveStore } from '../live/liveStore';
 import { publicLive } from '../live/publicLive';
 
 export function MachineDetail({ id }: { id: string }) {
-  const range = useRangeParam();
-  const load = useCallback((signal: AbortSignal) => publicApi.getMachine(id, signal), [id]);
-  const { data, error, retry } = useRequest(load);
-  const live = useLive(publicLive, (s) => s.machines?.find((m) => m.id === id));
-  const synced = useLive(publicLive, (s) => s.synced);
   const disconnected = useLive(publicLive, (s) => s.disconnected);
+  return (
+    <Layout brand={<Link href="/">NanakoMonitor</Link>}>
+      <LiveBanner disconnected={disconnected} />
+      <DetailContent
+        id={id}
+        api={publicApi}
+        store={publicLive}
+        back={{ href: '/', label: '← 总览' }}
+        missing={{ message: '机器不存在或未公开', link: '返回总览' }}
+      />
+    </Layout>
+  );
+}
+
+interface DetailContentProps<M extends PublicMachineSummary, T extends PublicPingTarget> {
+  id: string;
+  /** 公开接口或管理接口,两者的历史数据格式相同 */
+  api: Pick<typeof publicApi, 'getMetrics' | 'getPing'> & {
+    getMachine: (id: string, signal?: AbortSignal) => Promise<{ machine: M; ping_targets: T[] }>;
+  };
+  store: LiveStore<M>;
+  back: { href: string; label: string };
+  missing: { message: string; link: string };
+  /** 标题下方的附加信息(仅后台) */
+  meta?: (machine: M) => ReactNode;
+  /** ping 图标题下显示的目标地址(仅后台) */
+  targetAddress?: (target: T) => string;
+}
+
+/** 公开详情页与后台详情页共用的内容,不含页面框架。targetAddress 需要引用稳定。 */
+export function DetailContent<M extends PublicMachineSummary, T extends PublicPingTarget>({
+  id,
+  api,
+  store,
+  back,
+  missing: missingText,
+  meta,
+  targetAddress,
+}: DetailContentProps<M, T>) {
+  const range = useRangeParam();
+  const load = useCallback((signal: AbortSignal) => api.getMachine(id, signal), [api, id]);
+  const { data, error, retry } = useRequest(load);
+  const live = useLive(store, (s) => s.machines?.find((m) => m.id === id));
+  const synced = useLive(store, (s) => s.synced);
+  const addresses = useMemo(
+    () => targetAddress && data && new Map(data.ping_targets.map((t) => [t.id, targetAddress(t)])),
+    [targetAddress, data],
+  );
 
   // 收到过 snapshot 后以实时机器表为准:表里没有就是已删除或未公开
   const machine = live ?? (synced ? undefined : data?.machine);
   const missing = !machine && (synced || error?.code === 'MACHINE_NOT_FOUND');
   useTitle(machine?.name);
 
-  let content: ReactNode;
   if (missing) {
-    content = (
+    return (
       <div className="state">
-        <p>机器不存在或未公开</p>
-        <Link className="hit" href="/">
-          返回总览
+        <p>{missingText.message}</p>
+        <Link className="hit" href={back.href}>
+          {missingText.link}
         </Link>
       </div>
     );
-  } else if (!machine && error) {
-    content = <ErrorState message={error.message} onRetry={retry} />;
-  } else {
-    content = (
-      <>
-        {machine ? <MachineBody machine={machine} /> : <DetailSkeleton />}
-        <HistorySection machineId={id} api={publicApi} range={range} onRangeChange={setRangeParam} />
-      </>
-    );
   }
-
   return (
-    <Layout brand={<Link href="/">NanakoMonitor</Link>}>
-      <LiveBanner disconnected={disconnected} />
-      {!missing && (
-        <Link className="hit" href="/">
-          ← 总览
-        </Link>
+    <>
+      <Link className="hit" href={back.href}>
+        {back.label}
+      </Link>
+      {!machine && error ? (
+        <ErrorState message={error.message} onRetry={retry} />
+      ) : (
+        <>
+          {machine ? <MachineBody machine={machine} meta={meta?.(machine)} /> : <DetailSkeleton />}
+          <HistorySection machineId={id} api={api} range={range} onRangeChange={setRangeParam} addresses={addresses} />
+        </>
       )}
-      {content}
-    </Layout>
+    </>
   );
 }
 
@@ -89,13 +125,14 @@ function useRangeParam() {
   return valid ? value : DEFAULT_RANGE;
 }
 
-function MachineBody({ machine }: { machine: PublicMachineSummary }) {
+function MachineBody({ machine, meta }: { machine: PublicMachineSummary; meta?: ReactNode }) {
   const offlineSince = !machine.online && machine.last_seen_at;
   return (
     <>
       <div className="detail-title">
         <h1>{machine.name}</h1>
         <StatusBadge machine={machine} />
+        {meta}
       </div>
       <div role="status">
         {offlineSince && (

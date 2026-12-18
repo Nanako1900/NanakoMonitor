@@ -34,7 +34,8 @@
 │       ├── api/                       # 契约类型、接口请求层与错误处理（公开页与后台共用）
 │       ├── live/                      # 浏览器 WebSocket 实时数据
 │       ├── charts/                    # 历史指标图与 Ping 图（uPlot）
-│       ├── components/、lib/、pages/  # 通用组件与页面框架、工具函数、页面
+│       ├── components/、lib/、pages/  # 通用组件与页面框架、工具函数、公开页面
+│       ├── admin/                     # 管理后台页面
 │       └── mocks/                     # 按契约写的模拟后端，仅用于开发与测试，不进入生产构建
 ├── scripts/                           # [待 NNK-16 添加] install.sh / uninstall.sh 与 systemd 单元模板
 └── docs/
@@ -208,9 +209,18 @@ CGO_ENABLED=0 go build ./cmd/nanako-agent
 
 | 场景 | 内容 |
 |---|---|
-| `default` | 在线、高占用、长名称、离线、等待连接的机器各一台 |
+| `default` | 在线、高占用、长名称、离线、等待连接的机器各一台,另有一台未公开的机器(`内网备份-05`)只在后台可见 |
 | `empty` | 没有机器 |
+| `no-targets` | 没有 Ping 目标 |
 | `many` | 100 台机器，每台 30 个 Ping 目标 |
-| `error` / `slow` | 接口全部返回 500 / 延迟 3 秒 |
+| `error` / `slow` | 接口全部返回 500(后台会话除外) / 延迟 3 秒 |
 | `ws-down` | 实时连接 3 秒后断开，随后自动恢复 |
 | `flap` / `removed` | 第一台机器 5 秒后离线再恢复 / 被移除 |
+| `unauthorized` | 后台:未登录,接口返回 401 |
+| `expired` | 后台:实时连接 5 秒后以 `4401` 关闭,之后接口返回 401 |
+| `forbidden` | 后台:账号已移出白名单,接口返回 403 |
+| `origin` | 后台:访问地址与 `PUBLIC_URL` 不一致,写操作返回 403,实时连接握手失败 |
+| `write-error` | 后台:读取正常,写操作(包括退出)返回 500 |
+| `session-error` / `no-avatar` | 后台:会话接口返回 500 / 账号没有头像 |
+
+后台地址是 `/admin`。模拟环境没有登录页,跳转到 `/auth/login` 后显示"页面不存在"属于正常现象。新建机器或重新生成 key 后约 8 秒会模拟 agent 上线。修改只保存在内存里,刷新页面后复原。

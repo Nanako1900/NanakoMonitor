@@ -1,4 +1,5 @@
-import { useEffect, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore, type RefObject } from 'react';
+import type { ApiError } from '../api/client';
 
 export function useNow(intervalMs: number) {
   const [now, setNow] = useState(() => Date.now());
@@ -32,4 +33,36 @@ export function useNearViewport(ref: RefObject<Element | null>) {
     return () => observer.disconnect();
   }, [ref]);
   return near;
+}
+
+const wideQuery = () => window.matchMedia('(min-width: 768px)');
+
+/** 宽屏(≥ 768px)用表格,窄屏用卡片。 */
+export function useIsWide() {
+  return useSyncExternalStore(
+    (listener) => {
+      const query = wideQuery();
+      query.addEventListener('change', listener);
+      return () => query.removeEventListener('change', listener);
+    },
+    () => wideQuery().matches,
+  );
+}
+
+/** 执行一次写操作,记录进行中和失败状态。 */
+export function useAction() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ApiError>();
+  const run = useCallback(async (action: () => Promise<void>) => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await action();
+    } catch (cause) {
+      setError(cause as ApiError);
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+  return { busy, error, run };
 }

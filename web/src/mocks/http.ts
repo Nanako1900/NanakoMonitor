@@ -11,7 +11,7 @@ export interface MockResult {
   body?: unknown;
 }
 
-type Handler = (context: MockContext) => MockResult;
+export type Handler = (context: MockContext) => MockResult;
 
 const routes: { method: string; pattern: RegExp; handler: Handler }[] = [];
 
@@ -24,10 +24,12 @@ export const clearRoutes = () => {
   routes.length = 0;
 };
 
-export const mockError = (status: number, code: string, message: string): MockResult => ({
-  status,
-  body: { error: { code, message } },
-});
+export const mockError = (
+  status: number,
+  code: string,
+  message: string,
+  details?: Record<string, unknown>,
+): MockResult => ({ status, body: { error: { code, message, details } } });
 
 export async function handleMockRequest(url: URL, init: RequestInit = {}): Promise<Response> {
   await delay(currentScenario() === 'slow' ? 3000 : 80, init.signal);
@@ -39,7 +41,11 @@ export async function handleMockRequest(url: URL, init: RequestInit = {}): Promi
 }
 
 function dispatch(url: URL, { method = 'GET', body }: RequestInit): MockResult {
-  if (currentScenario() === 'error') return mockError(500, 'INTERNAL_ERROR', '读取数据失败');
+  // 后台会话照常返回,才能看到各个后台页面自己的错误状态;会话本身出错用 session-error
+  const isSession = url.pathname === '/api/v1/admin/session';
+  if (currentScenario() === (isSession ? 'session-error' : 'error')) {
+    return mockError(500, 'INTERNAL_ERROR', '读取数据失败');
+  }
   for (const { method: expected, pattern, handler } of routes) {
     const match = expected === method ? pattern.exec(url.pathname) : null;
     if (!match) continue;
