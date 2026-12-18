@@ -1,0 +1,122 @@
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import uPlot from 'uplot';
+import 'uplot/dist/uPlot.min.css';
+import { formatDateTime } from '../lib/format';
+import { useNearViewport } from '../lib/hooks';
+import { drawOrder, plotOptions } from './plot';
+import type { ChartModel } from './series';
+
+const toData = (model: ChartModel) => [model.timestamps, ...drawOrder(model.series).map((s) => s.values)] as uPlot.AlignedData;
+
+/** 实例按序列个数创建,序列增减时必须用新的 key 重建。 */
+function Plot({ model, onCursor }: { model: ChartModel; onCursor: (index: number | null) => void }) {
+  const container = useRef<HTMLDivElement>(null);
+  const plot = useRef<uPlot | null>(null);
+  const latest = useRef(model);
+
+  useLayoutEffect(() => {
+    latest.current = model;
+    plot.current?.setData(toData(model));
+  }, [model]);
+
+  useEffect(() => {
+    const element = container.current!;
+    const size = () => ({ width: element.clientWidth, height: element.clientHeight });
+    const u = new uPlot(plotOptions(() => latest.current, size(), onCursor), toData(latest.current), element);
+    plot.current = u;
+
+    const observer = new ResizeObserver(() => u.setSize(size()));
+    observer.observe(element);
+
+    // uPlot 只处理鼠标;触屏上横向拖动移动光标,纵向仍可滚动页面(touch-action: pan-y)
+    const moveCursor = (event: PointerEvent) => {
+      if (event.pointerType === 'mouse') return;
+      const box = u.over.getBoundingClientRect();
+      const left = Math.min(box.width, Math.max(0, event.clientX - box.left));
+      u.setCursor({ left, top: event.clientY - box.top });
+    };
+    u.over.addEventListener('pointerdown', moveCursor);
+    u.over.addEventListener('pointermove', moveCursor);
+
+    return () => {
+      observer.disconnect();
+      plot.current = null;
+      u.destroy();
+    };
+  }, [onCursor]);
+
+  return <div ref={container} className="chart-canvas" />;
+}
+
+function Legend({ model, cursor }: { model: ChartModel; cursor: number | null }) {
+  // 没有光标时显示最新一个点
+  const last = model.timestamps.length - 1;
+  const index = cursor == null || cursor > last ? last : cursor;
+  return (
+    <dl className="chart-legend">
+      <div className="chart-legend-time">{formatDateTime(new Date(model.timestamps[index] * 1000))}</div>
+      {model.series.map((s) => (
+        <div key={s.label}>
+          <dt>
+            <span
+              className={s.dashed ? 'chart-key chart-key--dashed' : 'chart-key'}
+              style={{ borderColor: `var(--chart-${s.color})` }}
+            />
+            {s.label}
+          </dt>
+          <dd>{s.text(index)}</dd>
+        </div>
+      ))}
+      {model.extras?.map((extra) => (
+        <div key={extra.label}>
+          <dt>{extra.label}</dt>
+          <dd>{extra.text(index)}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+interface ChartProps {
+  model: ChartModel;
+  /** 标题右侧的内容 */
+  heading?: ReactNode;
+  /** 正在换成另一个时间范围的数据 */
+  refreshing: boolean;
+}
+
+export function Chart({ model, heading, refreshing }: ChartProps) {
+  const root = useRef<HTMLElement>(null);
+  const near = useNearViewport(root);
+  const [cursor, setCursor] = useState<number | null>(null);
+  const empty = model.timestamps.length === 0;
+
+  return (
+    <article ref={root} className="card chart" aria-busy={refreshing}>
+      <header className="chart-heading">
+        <h3>{model.title}</h3>
+        {heading}
+      </header>
+      <div className="chart-plot" role="img" aria-label={model.label}>
+        {empty && <p className="chart-empty">该时间范围内暂无数据</p>}
+        {!empty && !near && <div className="skeleton chart-canvas" />}
+        {!empty && near && <Plot key={model.series.length} model={model} onCursor={setCursor} />}
+        {refreshing && (
+          <div className="chart-mask">
+            <span className="spinner" />
+          </div>
+        )}
+      </div>
+      {!empty && <Legend model={model} cursor={cursor} />}
+    </article>
+  );
+}
+
+export function ChartSkeleton() {
+  return (
+    <div className="card chart">
+      <div className="skeleton skeleton-line" />
+      <div className="skeleton chart-plot" />
+    </div>
+  );
+}
