@@ -99,4 +99,17 @@ func TestSPAServesStaticAssetsAndBlocksDotfilesAndUnknownAPI(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("GET /api/v1/unknown = %d, want 404", rec.Code)
 	}
+
+	// Bare handler without WithAuth must fail closed on /admin (403) and /api/v1/admin/* (401).
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin", nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("GET /admin without WithAuth = %d, want 403", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/session", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /api/v1/admin/session without WithAuth = %d, want 401", rec.Code)
+	}
 }
