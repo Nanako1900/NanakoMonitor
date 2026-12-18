@@ -85,12 +85,48 @@ if [ -z "$OUT_DIR" ]; then
 fi
 
 # --- NNK-16 实现区（参数解析与版本标签校验已由 scripts/ci/scripts_test.go 守护，请保留上方接口） ---
-# NNK-16 需在此实现：
-#   1. mkdir -p "$OUT_DIR"
-#   2. 以 CGO_ENABLED=0 -trimpath 及
-#      -ldflags="-s -w -X github.com/Nanako1900/NanakoMonitor/internal/version.Version=${VERSION}"
-#      分别交叉编译：
-#        GOOS=linux GOARCH=amd64 -> "$OUT_DIR/nanako-agent-linux-amd64"
-#        GOOS=linux GOARCH=arm64 -> "$OUT_DIR/nanako-agent-linux-arm64"
-#   3. 在 "$OUT_DIR" 目录内执行 sha256sum 生成裸文件名格式的 "$OUT_DIR/checksums.txt"，并执行 sha256sum -c 自检。
-echo "[placeholder] build-agent-release.sh: 由 NNK-16 实现（version=${VERSION}, out_dir=${OUT_DIR}）"
+
+if ! command -v go >/dev/null 2>&1; then
+  echo "error: 'go' command not found in PATH" >&2
+  exit 1
+fi
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+mkdir -p "$OUT_DIR"
+ABS_OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+
+LDFLAGS="-s -w -X github.com/Nanako1900/NanakoMonitor/internal/version.Version=${VERSION}"
+
+for ARCH in amd64 arm64; do
+  BIN_FILE="${ABS_OUT_DIR}/nanako-agent-linux-${ARCH}"
+  echo "Building nanako-agent (${VERSION}) for linux/${ARCH} -> ${BIN_FILE}"
+  (
+    cd "$REPO_ROOT"
+    CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build \
+      -trimpath \
+      -ldflags="$LDFLAGS" \
+      -o "$BIN_FILE" \
+      ./cmd/nanako-agent
+  )
+  chmod 0755 "$BIN_FILE"
+  if [ ! -s "$BIN_FILE" ]; then
+    echo "error: built binary '${BIN_FILE}' is missing or empty" >&2
+    exit 1
+  fi
+done
+
+(
+  cd "$ABS_OUT_DIR"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum nanako-agent-linux-amd64 nanako-agent-linux-arm64 > checksums.txt
+    sha256sum -c checksums.txt
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 nanako-agent-linux-amd64 nanako-agent-linux-arm64 > checksums.txt
+    shasum -a 256 -c checksums.txt
+  else
+    echo "error: neither sha256sum nor shasum found in PATH" >&2
+    exit 1
+  fi
+)
+
+echo "Agent release artifacts ready in ${ABS_OUT_DIR} (version=${VERSION})"
