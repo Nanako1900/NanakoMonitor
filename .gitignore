@@ -1,0 +1,23 @@
+# Go binaries and test artifacts
+/nanako-server
+/nanako-agent
+/fakeoauth
+/bin/
+*.test
+*.out
+coverage.txt
+
+# Local SQLite data
+/data/
+*.db
+*.db-wal
+*.db-shm
+
+# Frontend dependencies and build artifacts
+web/node_modules/
+web/dist/*
+!web/dist/.keep
+*.tsbuildinfo
+
+# OS / Editor
+.DS_Store

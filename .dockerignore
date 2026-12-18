@@ -1,0 +1,15 @@
+.git
+.github
+docs
+data
+*.db
+*.db-wal
+*.db-shm
+bin
+nanako-server
+nanako-agent
+fakeoauth
+web/node_modules
+web/dist/*
+!web/dist/.keep
+*.tsbuildinfo
