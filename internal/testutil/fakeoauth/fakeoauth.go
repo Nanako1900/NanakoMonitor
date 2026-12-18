@@ -350,7 +350,7 @@ func (p *Provider) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	// 6. Browser manual account picker mode vs CI automatic mode.
 	choice := q.Get("_fake_choice")
 	if p.manualMode && choice == "" {
-		p.renderManualPicker(w, r.URL.RawQuery)
+		p.renderManualPicker(w, q)
 		return
 	}
 
@@ -651,6 +651,13 @@ func generate44CharTrailingEqToken(prefix8 string) string {
 	return prefix8 + mid[:35] + "="                     // 8 + 35 + 1 = 44 chars
 }
 
+type manualPickerPageData struct {
+	AdminUUIDHref    string
+	AdminNumericHref string
+	UnauthorizedHref string
+	DenyHref         string
+}
+
 var manualPickerTmpl = template.Must(template.New("fake_picker").Parse(`<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -669,18 +676,41 @@ var manualPickerTmpl = template.Must(template.New("fake_picker").Parse(`<!doctyp
 <body>
   <div class="card">
     <h1>本地假 Nanako OAuth 账号选择</h1>
-    <a href="/oauth/authorize?{{.RawQuery}}&_fake_choice=admin_uuid">以管理员登录（UUID 账号）</a>
-    <a href="/oauth/authorize?{{.RawQuery}}&_fake_choice=admin_numeric">以管理员登录（数字老账号 sub=42）</a>
-    <a class="secondary" href="/oauth/authorize?{{.RawQuery}}&_fake_choice=unauthorized">以无权限用户登录（sub=9999）</a>
-    <a class="danger" href="/oauth/authorize?{{.RawQuery}}&_fake_choice=deny">模拟拒绝授权（access_denied）</a>
+    <a href="{{.AdminUUIDHref}}">以管理员登录（UUID 账号）</a>
+    <a href="{{.AdminNumericHref}}">以管理员登录（数字老账号 sub=42）</a>
+    <a class="secondary" href="{{.UnauthorizedHref}}">以无权限用户登录（sub=9999）</a>
+    <a class="danger" href="{{.DenyHref}}">模拟拒绝授权（access_denied）</a>
   </div>
 </body>
 </html>`))
 
-func (p *Provider) renderManualPicker(w http.ResponseWriter, rawQuery string) {
+func buildManualChoiceHref(q url.Values, choice string) string {
+	cloned := make(url.Values, len(q)+1)
+	for k, vals := range q {
+		cp := make([]string, len(vals))
+		copy(cp, vals)
+		cloned[k] = cp
+	}
+	cloned.Set("_fake_choice", choice)
+	return (&url.URL{
+		Path:     "/oauth/authorize",
+		RawQuery: cloned.Encode(),
+	}).String()
+}
+
+func (p *Provider) renderManualPicker(w http.ResponseWriter, q url.Values) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.WriteHeader(http.StatusOK)
-	_ = manualPickerTmpl.Execute(w, struct{ RawQuery string }{RawQuery: rawQuery})
+	_ = manualPickerTmpl.Execute(w, manualPickerPageData{
+		AdminUUIDHref:    buildManualChoiceHref(q, "admin_uuid"),
+		AdminNumericHref: buildManualChoiceHref(q, "admin_numeric"),
+		UnauthorizedHref: buildManualChoiceHref(q, "unauthorized"),
+		DenyHref:         buildManualChoiceHref(q, "deny"),
+	})
 }
 
 func writeOAuthJSON(w http.ResponseWriter, status int, payload any) {
