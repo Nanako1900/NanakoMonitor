@@ -21,7 +21,7 @@ RUN CGO_ENABLED=0 go build -trimpath \
     -o /out/nanako-server ./cmd/nanako-server
 
 # Stage 3: Minimal runtime image
-FROM alpine:3.21
+FROM alpine:3.23
 RUN apk add --no-cache ca-certificates tzdata && mkdir -p /data/backups
 COPY --from=go-builder /out/nanako-server /usr/local/bin/nanako-server
 
