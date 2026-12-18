@@ -1,4 +1,4 @@
-import type { PublicMachineSummary, PublicPingTarget, RealtimeMetrics, SystemInfo } from '../api/types';
+import type { AdminMachine, AdminPingTarget, RealtimeMetrics, SystemInfo } from '../api/types';
 import type { Scenario } from './scenario';
 
 const GIB = 1024 ** 3;
@@ -38,20 +38,48 @@ const METRICS: RealtimeMetrics = {
   uptime_seconds: 864210,
 };
 
-function machine(n: number, name: string, patch: Partial<PublicMachineSummary> = {}): PublicMachineSummary {
+export const PANEL_VERSION = 'v0.1.0';
+export const SCRIPTS_URL = `https://raw.githubusercontent.com/Nanako1900/NanakoMonitor/${PANEL_VERSION}/scripts`;
+
+/** 刚新建、agent 还没有连接过的机器。 */
+export function newMachine(id: string, name: string, is_public: boolean, sort_order: number): AdminMachine {
+  const now = new Date().toISOString();
   return {
-    id: uuid('1111', n),
+    id,
     name,
-    sort_order: n,
-    online: true,
-    last_seen_at: new Date().toISOString(),
-    system_info: DEBIAN,
-    latest_metrics: METRICS,
-    ...patch,
+    is_public,
+    sort_order,
+    online: false,
+    last_seen_at: null,
+    agent_version: null,
+    ipv4: null,
+    ipv6: null,
+    system_info: null,
+    latest_metrics: null,
+    upgrade_command: `curl -fsSL ${SCRIPTS_URL}/install.sh | sh -s -- --version ${PANEL_VERSION}`,
+    created_at: now,
+    updated_at: now,
   };
 }
 
-export function createMachines(scenario: Scenario): PublicMachineSummary[] {
+/** agent 连上之后的机器。IP 都取自文档专用地址段。 */
+export const connectedMachine = (machine: AdminMachine): AdminMachine => ({
+  ...machine,
+  online: true,
+  last_seen_at: new Date().toISOString(),
+  agent_version: PANEL_VERSION,
+  ipv4: machine.ipv4 ?? `203.0.113.${(machine.sort_order % 250) + 1}`,
+  ipv6: machine.ipv6 ?? `2001:db8:85a3:8d3:1319:8a2e:370:${(0x7300 + machine.sort_order).toString(16)}`,
+  system_info: machine.system_info ?? DEBIAN,
+  latest_metrics: METRICS,
+});
+
+const machine = (n: number, name: string, patch: Partial<AdminMachine> = {}): AdminMachine => ({
+  ...connectedMachine(newMachine(uuid('1111', n), name, true, n)),
+  ...patch,
+});
+
+export function createMachines(scenario: Scenario): AdminMachine[] {
   if (scenario === 'empty') return [];
   if (scenario === 'many') return Array.from({ length: 100 }, (_, i) => machine(i + 1, `节点-${i + 1}`));
   return [
@@ -88,23 +116,52 @@ export function createMachines(scenario: Scenario): PublicMachineSummary[] {
       last_seen_at: new Date(Date.now() - OFFLINE_SECONDS * 1000).toISOString(),
       latest_metrics: null,
     }),
-    machine(5, '新加坡-04', { online: false, last_seen_at: null, system_info: null, latest_metrics: null }),
+    newMachine(uuid('1111', 5), '新加坡-04', true, 5),
+    machine(6, '内网备份-05', { is_public: false, ipv6: null }),
   ];
 }
 
 /** "洛杉矶-03"离线的时长,它的历史也在那时停止。 */
 const OFFLINE_SECONDS = 3 * 3600;
 
-export function createTargets(machineId: string, scenario: Scenario): PublicPingTarget[] {
-  if (machineId === uuid('1111', 3)) return [];
-  const names = ['北京', '上海', '广州'].flatMap((city) => ['电信', '联通', '移动'].map((isp) => city + isp));
-  const count = scenario === 'many' ? 30 : names.length + 1;
-  return Array.from({ length: count }, (_, i) => ({
-    id: uuid('0000', i + 1),
-    name: names[i] ?? `自建目标 ${i + 1}`,
-    type: i < names.length ? 'icmp' : 'tcp',
-    sort_order: i + 1,
-  }));
+export function createTargets(scenario: Scenario): AdminPingTarget[] {
+  if (scenario === 'no-targets') return [];
+  const created_at = new Date().toISOString();
+  const target = (n: number, name: string, patch: Partial<AdminPingTarget> = {}): AdminPingTarget => ({
+    id: uuid('0000', n),
+    name,
+    type: 'icmp',
+    address: `198.51.100.${n}`,
+    port: null,
+    enabled: true,
+    scope: 'all',
+    machine_ids: [],
+    sort_order: n,
+    created_at,
+    updated_at: created_at,
+    ...patch,
+  });
+  const presets = ['北京', '上海', '广州'].flatMap((city) => ['电信', '联通', '移动'].map((isp) => city + isp));
+  const targets = presets.map((name, i) => target(i + 1, name));
+  if (scenario === 'empty') return targets;
+  if (scenario === 'many') {
+    const custom = Array.from({ length: 21 }, (_, i) => target(i + 10, `自建目标 ${i + 10}`, { type: 'tcp', port: 443 }));
+    return [...targets, ...custom];
+  }
+  return [
+    ...targets,
+    target(10, '自建目标 10', {
+      type: 'tcp',
+      address: '2001:db8:85a3:8d3:1319:8a2e:370:7348',
+      port: 443,
+      scope: 'selected',
+      machine_ids: [1, 2, 6].map((n) => uuid('1111', n)),
+    }),
+    target(11, '已经停用的备用线路探测目标用来检查很长的名称在表格和卡片里是否会省略', {
+      address: 'probe.backup-line.very-long-subdomain-for-layout-check.example.com',
+      enabled: false,
+    }),
+  ];
 }
 
 const jitter = (value: number, ratio: number) => Math.max(0, value * (1 + (Math.random() - 0.5) * ratio));

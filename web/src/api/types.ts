@@ -134,6 +134,74 @@ export interface PingHistoryResponse {
   targets: TargetPingHistory[];
 }
 
+export interface AdminSessionResponse {
+  sub: string;
+  name: string;
+  /** 没有头像时为空字符串 */
+  picture: string;
+  expires_at: string;
+  panel_version: string;
+}
+
+export interface AdminMachine extends PublicMachineSummary {
+  is_public: boolean;
+  agent_version: string | null;
+  ipv4: string | null;
+  ipv6: string | null;
+  upgrade_command: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminMachineListResponse {
+  server_time: string;
+  panel_version: string;
+  uninstall_command: string;
+  machines: AdminMachine[];
+}
+
+export interface AdminMachineDetailResponse {
+  server_time: string;
+  machine: AdminMachine;
+  ping_targets: AdminPingTarget[];
+}
+
+export interface CreateMachineRequest {
+  name: string;
+  is_public?: boolean;
+}
+
+export type UpdateMachineRequest = Partial<Pick<AdminMachine, 'name' | 'is_public'>>;
+
+/** 明文 key 只在这一次响应里出现(AC-12)。 */
+export interface MachineKeyIssuedResponse {
+  machine: AdminMachine;
+  agent_key: string;
+  install_command: string;
+}
+
+export type TargetScope = 'all' | 'selected';
+
+export interface AdminPingTarget extends PublicPingTarget {
+  address: string;
+  port: number | null;
+  enabled: boolean;
+  scope: TargetScope;
+  machine_ids: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminPingTargetListResponse {
+  targets: AdminPingTarget[];
+}
+
+export type CreatePingTargetRequest = Pick<
+  AdminPingTarget,
+  'name' | 'type' | 'address' | 'port' | 'enabled' | 'scope' | 'machine_ids'
+>;
+export type UpdatePingTargetRequest = Partial<CreatePingTargetRequest>;
+
 export interface ErrorResponse {
   error: { code: string; message: string; details?: Record<string, unknown> | null };
 }
