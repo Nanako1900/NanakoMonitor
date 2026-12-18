@@ -114,6 +114,20 @@ describe('会话', () => {
     expect(leaveTo).not.toHaveBeenCalled();
     expect(names()).toHaveLength(6);
   });
+
+  it('退出时被移出白名单:显示无权限,不再重连', async () => {
+    await open('/admin');
+    const mocked = globalThis.fetch;
+    const forbidden = { error: { code: 'FORBIDDEN', message: '账号已不在白名单中' } };
+    globalThis.fetch = (input, init) =>
+      String(input).endsWith('/logout') ? Promise.resolve(Response.json(forbidden, { status: 403 })) : mocked(input, init);
+    const connect = vi.spyOn(globalThis, 'WebSocket');
+    await click('退出');
+    await tick(10_000);
+    expect(screen.getByRole('heading', { name: '无权限' })).toBeTruthy();
+    expect(connect).not.toHaveBeenCalled();
+    expect(leaveTo).not.toHaveBeenCalled();
+  });
 });
 
 describe('机器管理', () => {

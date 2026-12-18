@@ -150,6 +150,7 @@ async function logout() {
     const { code, message } = error as ApiError;
     if (code !== 'UNAUTHORIZED') {
       setLeaving(false);
+      if (accessState().forbidden) return; // 页面已换成"无权限",重连只会一直被拒绝
       adminLive.start();
       toast(`退出失败:${message}`);
       return;
