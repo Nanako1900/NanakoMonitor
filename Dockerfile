@@ -15,10 +15,18 @@ COPY cmd ./cmd
 COPY internal ./internal
 COPY web/embed.go ./web/embed.go
 COPY --from=web-builder /src/web/dist ./web/dist
-ARG VERSION=v0.1.0
-RUN CGO_ENABLED=0 go build -trimpath \
-    -ldflags="-s -w -X github.com/Nanako1900/NanakoMonitor/internal/version.Version=${VERSION}" \
-    -o /out/nanako-server ./cmd/nanako-server
+# Optional build-arg override; when omitted (e.g. Coolify default builds), Go uses
+# the single source of truth defined in internal/version/version.go.
+ARG VERSION=""
+RUN if [ -n "${VERSION}" ]; then \
+        CGO_ENABLED=0 go build -trimpath \
+            -ldflags="-s -w -X github.com/Nanako1900/NanakoMonitor/internal/version.Version=${VERSION}" \
+            -o /out/nanako-server ./cmd/nanako-server; \
+    else \
+        CGO_ENABLED=0 go build -trimpath \
+            -ldflags="-s -w" \
+            -o /out/nanako-server ./cmd/nanako-server; \
+    fi
 
 # Stage 3: Minimal runtime image
 FROM alpine:3.23
