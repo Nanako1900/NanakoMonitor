@@ -27,8 +27,9 @@ type HealthChecker interface {
 type Option func(*handlerConfig)
 
 type handlerConfig struct {
-	authSvc     *auth.Service
-	adminRoutes func(adminMux *http.ServeMux, authSvc *auth.Service)
+	authSvc      *auth.Service
+	adminRoutes  func(adminMux *http.ServeMux, authSvc *auth.Service)
+	publicRoutes func(mux *http.ServeMux)
 }
 
 // WithAuth wires Nanako OAuth login/callback, /admin entry guard, and /api/v1/admin/*
@@ -40,10 +41,25 @@ func WithAuth(authSvc *auth.Service) Option {
 }
 
 // WithAdminRoutes registers additional authenticated /api/v1/admin/* endpoints
-// onto the RequireAdmin-protected admin mux.
+// onto the RequireAdmin-protected adminMux.
+//
+// SECURITY INVARIANT: All /api/v1/admin/* endpoints MUST be registered exclusively
+// via WithAdminRoutes onto adminMux — NEVER onto NewHandler's outer ServeMux (nor via
+// WithPublicRoutes). Go's http.ServeMux matches more specific patterns before the
+// "/api/v1/admin/" prefix, so any admin pattern registered on the outer mux would
+// completely bypass RequireAdmin authentication, ADMIN_SUBS verification, and Origin checks.
 func WithAdminRoutes(register func(adminMux *http.ServeMux, authSvc *auth.Service)) Option {
 	return func(cfg *handlerConfig) {
 		cfg.adminRoutes = register
+	}
+}
+
+// WithPublicRoutes registers non-admin routes (such as /api/v1/public/* and /api/v1/agent/ws)
+// onto the outer ServeMux. Never register /api/v1/admin/* or /admin* routes here; use
+// WithAdminRoutes instead so RequireAdmin cannot be bypassed.
+func WithPublicRoutes(register func(mux *http.ServeMux)) Option {
+	return func(cfg *handlerConfig) {
+		cfg.publicRoutes = register
 	}
 }
 
@@ -63,6 +79,12 @@ type errorResponse struct {
 }
 
 // NewHandler constructs the root HTTP handler for the panel server.
+//
+// SECURITY INVARIANT: Never register /api/v1/admin/* handlers directly on the outer mux
+// returned by NewHandler. Go's http.ServeMux gives precedence to more specific patterns
+// (e.g. "GET /api/v1/admin/machines") over the "/api/v1/admin/" subtree handler, which
+// would completely bypass RequireAdmin. Always register admin endpoints on adminMux via
+// WithAdminRoutes.
 func NewHandler(checker HealthChecker, staticFS fs.FS, logger *slog.Logger, opts ...Option) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
@@ -144,6 +166,10 @@ func NewHandler(checker HealthChecker, staticFS fs.FS, logger *slog.Logger, opts
 		})
 		mux.Handle("/api/v1/admin", failClosedAdminAPI)
 		mux.Handle("/api/v1/admin/", failClosedAdminAPI)
+	}
+
+	if cfg.publicRoutes != nil {
+		cfg.publicRoutes(mux)
 	}
 
 	mux.Handle("/", spaHandler)

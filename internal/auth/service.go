@@ -231,6 +231,30 @@ func (s *Service) notifySessionRevoked(tokenHash string) {
 	}
 }
 
+// IsSessionValid reports whether tokenHash still corresponds to a non-expired row
+// in the sessions table whose sub remains in the active ADMIN_SUBS whitelist.
+// Used by /api/v1/admin/ws periodic heartbeats (AC-5, AC-6, AC-7).
+func (s *Service) IsSessionValid(ctx context.Context, tokenHash string) bool {
+	if s == nil || tokenHash == "" {
+		return false
+	}
+	var sub string
+	var expiresAt int64
+	err := s.store.Reader.QueryRowContext(
+		ctx,
+		`SELECT sub, expires_at FROM sessions WHERE token_hash = ?`,
+		tokenHash,
+	).Scan(&sub, &expiresAt)
+	if err != nil {
+		return false
+	}
+	if expiresAt <= s.now().UTC().Unix() {
+		return false
+	}
+	_, allowed := s.adminSubs[sub]
+	return allowed
+}
+
 // DeleteExpiredSessions deletes expired rows from the sessions table (for periodic cleanup).
 func (s *Service) DeleteExpiredSessions(ctx context.Context) (int64, error) {
 	res, err := s.store.Writer.ExecContext(ctx, "DELETE FROM sessions WHERE expires_at <= ?", s.now().UTC().Unix())
@@ -245,8 +269,9 @@ func (s *Service) DeleteExpiredSessions(ctx context.Context) (int64, error) {
 // on admin API routes (/api/v1/admin/*):
 //  1. Valid, non-expired nanako_session cookie -> otherwise 401 UNAUTHORIZED (AC-1, AC-6, AC-7)
 //  2. Real-time session.Sub ∈ ADMIN_SUBS check -> otherwise delete session & return 403 FORBIDDEN (AC-5, AC-8)
-//  3. For write operations (POST/PUT/PATCH/DELETE, i.e. any non-GET/HEAD method),
-//     Origin header must equal PUBLIC_URL's Origin -> otherwise 403 ORIGIN_MISMATCH (AC-9)
+//  3. For write operations (POST/PUT/PATCH/DELETE, i.e. any non-GET/HEAD method), any protocol
+//     Upgrade request (e.g. Upgrade: websocket), or /api/v1/admin/ws, Origin header must equal
+//     PUBLIC_URL's Origin -> otherwise 403 ORIGIN_MISMATCH (AC-9)
 //
 // On success, the validated Session is stored in r.Context() (retrieve with SessionFromContext).
 func (s *Service) RequireAdmin(next http.Handler) http.Handler {
@@ -268,7 +293,7 @@ func (s *Service) RequireAdmin(next http.Handler) http.Handler {
 			return
 		}
 
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if requiresAdminOriginCheck(r) {
 			if !MatchesOrigin(r, s.publicOrigin) {
 				writeErrorJSON(w, http.StatusForbidden, "ORIGIN_MISMATCH", "请求 Origin 与 PUBLIC_URL 不一致")
 				return
@@ -278,6 +303,24 @@ func (s *Service) RequireAdmin(next http.Handler) http.Handler {
 		ctx := context.WithValue(r.Context(), sessionContextKey{}, sess)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func requiresAdminOriginCheck(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return true
+	}
+	if len(r.Header.Values("Upgrade")) > 0 {
+		return true
+	}
+	for _, connVal := range r.Header.Values("Connection") {
+		for _, token := range strings.Split(connVal, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
+				return true
+			}
+		}
+	}
+	cleanPath := path.Clean("/" + r.URL.Path)
+	return cleanPath == "/api/v1/admin/ws"
 }
 
 // RequireOrigin enforces Origin == PUBLIC_URL regardless of HTTP method.
@@ -933,7 +976,9 @@ func (s *Service) renderLoginFailed(w http.ResponseWriter, r *http.Request) {
 
 // SanitizeReturnTo validates an internal post-login redirect target per openapi.yaml:
 // must start with /admin, must not start with // or contain backslashes/control characters,
-// and its cleaned path must remain within /admin; invalid values fall back to /admin.
+// and its cleaned path must remain within /admin; valid paths are returned in their
+// percent-escaped form (via u.EscapedPath()) so decoded control characters or backslashes
+// never appear in the result; invalid values fall back to /admin.
 func SanitizeReturnTo(raw string) string {
 	if raw == "" || len(raw) > 1024 {
 		return "/admin"
@@ -953,14 +998,26 @@ func SanitizeReturnTo(raw string) string {
 	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil {
 		return "/admin"
 	}
+	for _, seg := range strings.Split(u.Path, "/") {
+		if seg == "." || seg == ".." {
+			return "/admin"
+		}
+	}
 	cleaned := path.Clean(u.Path)
 	if cleaned != "/admin" && !strings.HasPrefix(cleaned, "/admin/") {
 		return "/admin"
 	}
-	if u.RawQuery != "" {
-		return cleaned + "?" + u.RawQuery
+	escaped := u.EscapedPath()
+	if escaped == "" || escaped == "/admin/" {
+		escaped = "/admin"
 	}
-	return cleaned
+	if escaped != "/admin" && !strings.HasPrefix(escaped, "/admin/") {
+		return "/admin"
+	}
+	if u.RawQuery != "" {
+		return escaped + "?" + u.RawQuery
+	}
+	return escaped
 }
 
 func randomBase64URL(numBytes int) (string, error) {
