@@ -12,16 +12,18 @@ import (
 	"github.com/Nanako1900/NanakoMonitor/internal/auth"
 )
 
-// RegisterPublicRoutes registers public metrics history endpoints onto the outer ServeMux
+// RegisterPublicRoutes registers public metrics and ping history endpoints onto the outer ServeMux
 // via server.WithPublicRoutes. Never register /api/v1/admin/* endpoints here.
 func (s *Service) RegisterPublicRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/public/machines/{machine_id}/metrics", s.HandleGetPublicMachineMetrics)
+	mux.HandleFunc("GET /api/v1/public/machines/{machine_id}/ping", s.HandleGetPublicMachinePing)
 }
 
-// RegisterAdminRoutes registers authenticated admin metrics history endpoints onto the
+// RegisterAdminRoutes registers authenticated admin metrics and ping history endpoints onto the
 // RequireAdmin-protected adminMux via server.WithAdminRoutes.
 func (s *Service) RegisterAdminRoutes(adminMux *http.ServeMux, _ *auth.Service) {
 	adminMux.HandleFunc("GET /api/v1/admin/machines/{machine_id}/metrics", s.HandleGetAdminMachineMetrics)
+	adminMux.HandleFunc("GET /api/v1/admin/machines/{machine_id}/ping", s.HandleGetAdminMachinePing)
 }
 
 // HandleGetPublicMachineMetrics handles GET /api/v1/public/machines/{machine_id}/metrics (AC-27, AC-29, AC-39, AC-40, AC-41).
@@ -34,35 +36,43 @@ func (s *Service) HandleGetAdminMachineMetrics(w http.ResponseWriter, r *http.Re
 	s.handleGetMachineMetrics(w, r, false)
 }
 
-func (s *Service) handleGetMachineMetrics(w http.ResponseWriter, r *http.Request, publicOnly bool) {
-	machineID := r.PathValue("machine_id")
-	if machineID == "" || len(machineID) > 64 {
-		writeErrorJSON(w, http.StatusNotFound, "MACHINE_NOT_FOUND", "机器不存在")
-		return
-	}
+// HandleGetPublicMachinePing handles GET /api/v1/public/machines/{machine_id}/ping (AC-27, AC-36, AC-37, AC-40, AC-41).
+func (s *Service) HandleGetPublicMachinePing(w http.ResponseWriter, r *http.Request) {
+	s.handleGetMachinePing(w, r, true)
+}
 
-	rawRange := r.URL.Query().Get("range")
-	resp, err := s.QueryMetricsHistory(r.Context(), machineID, rawRange, publicOnly)
-	if err != nil {
-		if errors.Is(err, ErrInvalidRange) {
-			writeErrorJSON(w, http.StatusBadRequest, "INVALID_RANGE", "range 必须为 1h、6h、24h、7d、30d 或 1y 之一")
-			return
-		}
-		if errors.Is(err, ErrMachineNotFound) {
-			writeErrorJSON(w, http.StatusNotFound, "MACHINE_NOT_FOUND", "机器不存在")
-			return
-		}
-		s.logger.ErrorContext(r.Context(), "query machine metrics history failed",
-			slog.String("machine_id", machineID),
-			slog.String("range", rawRange),
-			slog.Bool("public_only", publicOnly),
+// HandleGetAdminMachinePing handles GET /api/v1/admin/machines/{machine_id}/ping (AC-27, AC-37, AC-41).
+func (s *Service) HandleGetAdminMachinePing(w http.ResponseWriter, r *http.Request) {
+	s.handleGetMachinePing(w, r, false)
+}
+
+func (s *Service) handleGetMachineMetrics(w http.ResponseWriter, r *http.Request, publicOnly bool) {
+	resp, err := s.QueryMetricsHistory(r.Context(), r.PathValue("machine_id"), r.URL.Query().Get("range"), publicOnly)
+	s.writeHistory(w, r, "读取历史指标数据失败", resp, err)
+}
+
+func (s *Service) handleGetMachinePing(w http.ResponseWriter, r *http.Request, publicOnly bool) {
+	q := r.URL.Query()
+	resp, err := s.QueryPingHistory(r.Context(), r.PathValue("machine_id"), q.Get("range"), q.Get("target_id"), publicOnly)
+	s.writeHistory(w, r, "读取 Ping 历史数据失败", resp, err)
+}
+
+func (s *Service) writeHistory(w http.ResponseWriter, r *http.Request, failMessage string, resp any, err error) {
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, resp)
+	case errors.Is(err, ErrInvalidRange):
+		writeErrorJSON(w, http.StatusBadRequest, "INVALID_RANGE", "range 必须为 1h、6h、24h、7d、30d 或 1y 之一")
+	case errors.Is(err, ErrMachineNotFound):
+		writeErrorJSON(w, http.StatusNotFound, "MACHINE_NOT_FOUND", "机器不存在")
+	default:
+		s.logger.ErrorContext(r.Context(), "query machine history failed",
+			slog.String("path", r.URL.Path),
+			slog.String("range", r.URL.Query().Get("range")),
 			slog.Any("error", err),
 		)
-		writeErrorJSON(w, http.StatusInternalServerError, "INTERNAL_ERROR", "读取历史指标数据失败")
-		return
+		writeErrorJSON(w, http.StatusInternalServerError, "INTERNAL_ERROR", failMessage)
 	}
-
-	writeJSON(w, http.StatusOK, resp)
 }
 
 // QueryMetricsHistory validates range, verifies machine visibility (enforcing is_public = 1 when publicOnly

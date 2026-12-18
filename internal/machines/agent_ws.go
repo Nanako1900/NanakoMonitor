@@ -38,6 +38,7 @@ type agentConn struct {
 	conn        *websocket.Conn
 
 	writeMu   sync.Mutex
+	targetsMu sync.Mutex // see Service.pushTargets
 	closed    bool
 	helloDone atomic.Bool
 	doneCh    chan struct{}
@@ -142,51 +143,6 @@ func (s *Service) getTestHookAfterAgentKeyLookup() func(string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.testHookAfterAgentKeyLookup
-}
-
-// SyncTargetsToAgents pushes the latest full effective targets_sync list to the specified
-// online machines (or to all online machines when machineIDs is empty) (AC-33, AC-44).
-func (s *Service) SyncTargetsToAgents(ctx context.Context, machineIDs ...string) {
-	rev := s.targetsRevision.Add(1)
-	nowUnix := s.cfg.Now().UTC().Unix()
-
-	var conns []*agentConn
-	s.mu.RLock()
-	if len(machineIDs) == 0 {
-		for _, rt := range s.runtime {
-			if !rt.deleting && rt.activeConn != nil && rt.activeConn.isHelloDone() {
-				conns = append(conns, rt.activeConn)
-			}
-		}
-	} else {
-		for _, id := range machineIDs {
-			if rt, ok := s.runtime[id]; ok && !rt.deleting && rt.activeConn != nil && rt.activeConn.isHelloDone() {
-				conns = append(conns, rt.activeConn)
-			}
-		}
-	}
-	s.mu.RUnlock()
-
-	for _, ac := range conns {
-		targets, err := s.queryEffectiveAgentPingTargets(ctx, ac.machineID)
-		if err != nil {
-			s.logger.ErrorContext(ctx, "query targets_sync failed",
-				slog.String("machine_id", ac.machineID),
-				slog.Any("error", err),
-			)
-			continue
-		}
-		if err := ac.writeEnvelope(protocol.TypeTargetsSync, nowUnix, protocol.TargetsSyncPayload{
-			Revision: rev,
-			Targets:  targets,
-		}); err != nil {
-			s.logger.DebugContext(ctx, "send targets_sync failed",
-				slog.String("machine_id", ac.machineID),
-				slog.Any("error", err),
-			)
-			ac.closeWithCode(websocket.CloseGoingAway, "write_error")
-		}
-	}
 }
 
 // HandleAgentWS handles GET /api/v1/agent/ws (docs/contracts/agent-ws-protocol.md §1–§4).
@@ -534,18 +490,11 @@ func (s *Service) handleAgentHello(ctx context.Context, ac *agentConn, env proto
 		return false
 	}
 
-	targets, err := s.queryEffectiveAgentPingTargets(ctx, ac.machineID)
-	if err != nil {
-		s.logger.ErrorContext(ctx, "query initial targets_sync failed",
+	if err := s.pushTargets(ctx, ac); err != nil {
+		s.logger.WarnContext(ctx, "push initial targets_sync failed",
 			slog.String("machine_id", ac.machineID),
 			slog.Any("error", err),
 		)
-		return false
-	}
-	if err := ac.writeEnvelope(protocol.TypeTargetsSync, nowUnix, protocol.TargetsSyncPayload{
-		Revision: s.targetsRevision.Load(),
-		Targets:  targets,
-	}); err != nil {
 		return false
 	}
 

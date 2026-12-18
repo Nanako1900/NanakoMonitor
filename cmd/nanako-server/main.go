@@ -134,6 +134,7 @@ func run(logger *slog.Logger) error {
 		TrustedProxies:      cfg.TrustedProxies,
 		SessionValidator:    authSvc.IsSessionValid,
 		OnMetricsBatch:      historySvc.IngestMetricsBatch,
+		OnPingBatch:         historySvc.IngestPingBatch,
 	}, store, logger)
 	if err != nil {
 		return fmt.Errorf("initialize machines service: %w", err)
@@ -141,7 +142,10 @@ func run(logger *slog.Logger) error {
 	defer machinesSvc.Close()
 
 	if err := machinesSvc.ResumePendingDeletions(ctx); err != nil {
-		return fmt.Errorf("resume pending machine deletions: %w", err)
+		return fmt.Errorf("resume pending deletions: %w", err)
+	}
+	if err := machinesSvc.SeedPresetTargets(ctx); err != nil {
+		return fmt.Errorf("seed preset ping targets: %w", err)
 	}
 	if err := historySvc.Start(ctx); err != nil {
 		return fmt.Errorf("start history service: %w", err)

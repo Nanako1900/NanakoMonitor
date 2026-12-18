@@ -46,8 +46,7 @@ type Config struct {
 	WriteTimeout        time.Duration
 	DeleteBatchSize     int
 
-	// Optional hooks for NNK-15 / NNK-17 history persistence.
-	// When nil (in NNK-12), metrics_batch / ping_batch return ack with accepted_count = 0.
+	// History persistence hooks. When nil, batches are acked with accepted_count = 0 and dropped.
 	OnMetricsBatch func(ctx context.Context, machineID string, batch protocol.MetricsBatchPayload) (int, error)
 	OnPingBatch    func(ctx context.Context, machineID string, batch protocol.PingBatchPayload) (int, error)
 }
@@ -178,35 +177,46 @@ func NewService(cfg Config, store *db.Store, logger *slog.Logger) (*Service, err
 	return svc, nil
 }
 
-// ResumePendingDeletions scans for any machines left in deleting = 1 from a prior crash/restart
-// and finishes batch-cleaning their time-series rows and machines table row (data-model.md §3.3).
+// ResumePendingDeletions finishes deleting any machine or Ping target left in deleting = 1 by a prior
+// crash/restart (data-model.md §3.3).
 func (s *Service) ResumePendingDeletions(ctx context.Context) error {
-	rows, err := s.store.Reader.QueryContext(ctx, "SELECT id FROM machines WHERE deleting = 1")
-	if err != nil {
-		return fmt.Errorf("scan pending machine deletions: %w", err)
+	for _, job := range []struct {
+		kind  string
+		query string
+		purge func(context.Context, string) error
+	}{
+		{"machine", "SELECT id FROM machines WHERE deleting = 1", s.purgeTombstonedMachineData},
+		{"ping target", "SELECT id FROM ping_targets WHERE deleting = 1", s.purgeTombstonedTarget},
+	} {
+		ids, err := s.queryIDs(ctx, job.query)
+		if err != nil {
+			return fmt.Errorf("scan pending %s deletions: %w", job.kind, err)
+		}
+		for _, id := range ids {
+			if err := job.purge(ctx, id); err != nil {
+				return err
+			}
+			s.logger.InfoContext(ctx, "completed resumed cleanup", slog.String("kind", job.kind), slog.String("id", id))
+		}
 	}
+	return nil
+}
+
+func (s *Service) queryIDs(ctx context.Context, query string) ([]string, error) {
+	rows, err := s.store.Reader.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
 	var ids []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("scan deleting machine id: %w", err)
+			return nil, err
 		}
 		ids = append(ids, id)
 	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return err
-	}
-	_ = rows.Close()
-
-	for _, id := range ids {
-		if err := s.purgeTombstonedMachineData(ctx, id); err != nil {
-			return err
-		}
-		s.logger.InfoContext(ctx, "completed resumed cleanup for tombstoned machine", slog.String("machine_id", id))
-	}
-	return nil
+	return ids, rows.Err()
 }
 
 // Close shuts down active offline timers and active agent/browser WebSocket connections.
@@ -350,7 +360,7 @@ func (s *Service) GetAdminMachine(ctx context.Context, machineID string) (AdminM
 	if err != nil {
 		return AdminMachineDetailResponse{}, err
 	}
-	targets, err := s.queryEffectiveAdminPingTargets(ctx, machineID)
+	targets, err := queryAdminPingTargets(ctx, s.store.Reader, effectiveTargetWhere, machineID)
 	if err != nil {
 		return AdminMachineDetailResponse{}, err
 	}
@@ -383,7 +393,7 @@ func (s *Service) GetPublicMachine(ctx context.Context, machineID string) (Publi
 	if err != nil {
 		return PublicMachineDetailResponse{}, err
 	}
-	targets, err := s.queryEffectivePublicPingTargets(ctx, machineID)
+	targets, err := QueryEffectivePublicPingTargets(ctx, s.store.Reader, machineID)
 	if err != nil {
 		return PublicMachineDetailResponse{}, err
 	}
