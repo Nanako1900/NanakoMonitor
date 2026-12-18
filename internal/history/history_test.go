@@ -913,11 +913,21 @@ func TestE2E_RealAgent_PanelRestart_NetworkOutage_AndPersistFailure_AC26(t *test
 	machineID := issued.Machine.ID
 
 	procDir, sysDir, etcDir := setupFakeLinuxRoots(t)
+	var collectorPrimed atomic.Bool
 	collector := agent.NewCollector(agent.CollectorOptions{
 		ProcRoot: procDir,
 		SysRoot:  sysDir,
 		EtcRoot:  etcDir,
-		Now:      nowFn,
+		Now: func() time.Time {
+			// Advance the shared synthetic clock by +15s strictly once per sampleOnce() -> CollectRealtime()
+			// tick (skipping the one-time Prime() baseline at Agent.Run startup). Agent.Options.Now must
+			// remain a pure read (nowFn) because connectionLoop also reads Now() on hello and welcome.
+			if !collectorPrimed.Swap(true) {
+				return nowFn()
+			}
+			next := clockUnix.Add(15)
+			return time.Unix(next, 0).UTC()
+		},
 		Statfs: func(string) (agent.MountStat, error) {
 			return agent.MountStat{DevID: 1, IsDir: true, Blocks: 1000000, Bfree: 600000, BlockSize: 4096}, nil
 		},
@@ -945,11 +955,7 @@ func TestE2E_RealAgent_PanelRestart_NetworkOutage_AndPersistFailure_AC26(t *test
 
 	realAgent := agent.New(agentCfg, collector, discardLogger(), agent.Options{
 		RealtimeInterval: 15 * time.Millisecond,
-		Now: func() time.Time {
-			// Advance synthetic clock by 15s on each call so 30s buckets close continuously!
-			next := clockUnix.Add(15)
-			return time.Unix(next, 0).UTC()
-		},
+		Now:              nowFn,
 		Backoff: &agent.Backoff{
 			Initial:    25 * time.Millisecond,
 			Max:        80 * time.Millisecond,
@@ -1048,6 +1054,14 @@ func TestE2E_RealAgent_PanelRestart_NetworkOutage_AndPersistFailure_AC26(t *test
 	defer panel2.stop()
 
 	// Wait until real agent reconnects, drains its ring buffer, and persists post-outage points too!
+	_ = waitForRows(panel2.store, len(afterFaultTS)+35)
+	deadline = time.Now().Add(3 * time.Second)
+	for realAgent.BufferLen() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for real agent ring buffer to drain after panel2 restart (BufferLen=%d)", realAgent.BufferLen())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	finalTS := waitForRows(panel2.store, len(afterFaultTS)+35)
 
 	// Trigger rollup up to current synthetic clock and flush any async backfill recalculation.
@@ -1059,6 +1073,9 @@ func TestE2E_RealAgent_PanelRestart_NetworkOutage_AndPersistFailure_AC26(t *test
 	}
 
 	// Verify strict 30-second contiguity (ZERO missing 30s buckets across fault + 20-minute panel outage!).
+	if finalTS[0] != startTime.Unix() {
+		t.Fatalf("expected first metrics_30s bucket_ts=%d, got %d", startTime.Unix(), finalTS[0])
+	}
 	for i := 1; i < len(finalTS); i++ {
 		gap := finalTS[i] - finalTS[i-1]
 		if gap != 30 {
