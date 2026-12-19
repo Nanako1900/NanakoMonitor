@@ -21,6 +21,7 @@ import {
   percentOf,
 } from '../lib/format';
 import { useTitle } from '../lib/hooks';
+import type { Metric } from '../lib/machine';
 import { Link, navigate, useLocation } from '../lib/router';
 import { useRequest } from '../lib/useRequest';
 import { useLive, type LiveStore } from '../live/liveStore';
@@ -197,10 +198,11 @@ function Realtime({ metrics: m }: { metrics: RealtimeMetrics }) {
   return (
     <>
       <div className="tiles">
-        <Tile title="CPU" note={`负载 ${[m.load_1, m.load_5, m.load_15].map(formatLoad).join(' / ')}`}>
+        <Tile metric="cpu" title="CPU" note={`负载 ${[m.load_1, m.load_5, m.load_15].map(formatLoad).join(' / ')}`}>
           {usage('CPU 使用率', m.cpu_pct)}
         </Tile>
         <Tile
+          metric="mem"
           title="内存"
           note={m.swap_total_bytes ? `Swap ${usedOfTotal(m.swap_used_bytes, m.swap_total_bytes)}` : 'Swap 未启用'}
         >
@@ -210,14 +212,14 @@ function Realtime({ metrics: m }: { metrics: RealtimeMetrics }) {
             usedOfTotal(m.mem_used_bytes, m.mem_total_bytes),
           )}
         </Tile>
-        <Tile title="磁盘总量">
+        <Tile metric="disk" title="磁盘总量">
           {usage(
             '磁盘使用率',
             percentOf(m.disk_used_bytes, m.disk_total_bytes),
             usedOfTotal(m.disk_used_bytes, m.disk_total_bytes),
           )}
         </Tile>
-        <Tile title="磁盘读写">
+        <Tile metric="disk" title="磁盘读写">
           <Pairs
             rows={[
               ['读', formatRate(m.disk_read_bps)],
@@ -225,7 +227,7 @@ function Realtime({ metrics: m }: { metrics: RealtimeMetrics }) {
             ]}
           />
         </Tile>
-        <Tile title="网络速率">
+        <Tile metric="net" title="网络速率">
           <Pairs
             rows={[
               ['↓ 下行', formatRate(m.net_rx_bps)],
@@ -233,7 +235,7 @@ function Realtime({ metrics: m }: { metrics: RealtimeMetrics }) {
             ]}
           />
         </Tile>
-        <Tile title="累计流量" note="开机以来">
+        <Tile metric="net" title="累计流量" note="开机以来">
           <Pairs
             rows={[
               ['↓ 下行', formatBytes(m.net_rx_total_bytes)],
@@ -241,7 +243,7 @@ function Realtime({ metrics: m }: { metrics: RealtimeMetrics }) {
             ]}
           />
         </Tile>
-        <Tile title="连接与进程">
+        <Tile metric="net" title="连接与进程">
           <Pairs
             rows={[
               ['TCP', formatCount(m.tcp_conns)],
@@ -257,7 +259,7 @@ function Realtime({ metrics: m }: { metrics: RealtimeMetrics }) {
         </Tile>
       </div>
 
-      <div className="card mounts">
+      <div className="card mounts" data-metric="disk">
         <h3>挂载点</h3>
         {m.disks.length === 0 && <p className="muted">{EMPTY}</p>}
         <ul>
@@ -298,9 +300,10 @@ function Pairs({ rows }: { rows: [label: string, value: string][] }) {
   );
 }
 
-function Tile({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
+function Tile(props: { title: string; metric?: Metric; note?: string; children: ReactNode }) {
+  const { title, metric, note, children } = props;
   return (
-    <div className="card tile">
+    <div className="card tile" data-metric={metric}>
       <h3>{title}</h3>
       <div>{children}</div>
       {note && <p className="muted small">{note}</p>}

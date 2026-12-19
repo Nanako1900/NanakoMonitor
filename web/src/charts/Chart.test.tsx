@@ -11,8 +11,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const series = (label: string): ChartSeries => ({ label, color: 1, dashed: false, values: [1, 2], text: () => '' });
+const series = (label: string): ChartSeries => ({ label, color: 1, stroke: 'solid', values: [1, 2], text: () => '' });
 const model = (labels: string[]): ChartModel => ({
+  metric: 'cpu',
   title: 'CPU 使用率',
   label: 'CPU 使用率',
   window: { range: '1h', from: 0, to: 60, step: 30 },
@@ -79,4 +80,14 @@ it('系统切换深浅主题时重建图表,换上新主题的颜色', () => {
   });
   expect(plots).toHaveLength(2);
   expect(plots[0].destroy).toHaveBeenCalled();
+});
+
+it('颜色取自图表所在的元素,每张图用自己指标的颜色', () => {
+  stubPlots();
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  // jsdom 不支持自定义属性继承,只能检查颜色是从哪个元素读的
+  const read = vi.spyOn(window, 'getComputedStyle');
+  render(<Chart model={{ ...model(['内存']), metric: 'mem' }} refreshing={false} />);
+  expect(read.mock.lastCall![0].closest('[data-metric]')!.getAttribute('data-metric')).toBe('mem');
+  read.mockRestore();
 });

@@ -2,13 +2,13 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
 import { formatDateTime } from '../lib/format';
-import { useNearViewport, usePrefersDark } from '../lib/hooks';
+import { useColorKey, useNearViewport } from '../lib/hooks';
 import { drawOrder, plotOptions } from './plot';
 import type { ChartModel } from './series';
 
 const toData = (model: ChartModel) => [model.timestamps, ...drawOrder(model.series).map((s) => s.values)] as uPlot.AlignedData;
 
-/** 序列个数和颜色在创建实例时就定下,序列增减或切换主题时必须用新的 key 重建。 */
+/** 序列个数和颜色在创建实例时就定下,序列增减、切换主题或对比度时必须用新的 key 重建。 */
 function Plot({ model, onCursor }: { model: ChartModel; onCursor: (index: number | null) => void }) {
   const container = useRef<HTMLDivElement>(null);
   const plot = useRef<uPlot | null>(null);
@@ -22,7 +22,7 @@ function Plot({ model, onCursor }: { model: ChartModel; onCursor: (index: number
   useEffect(() => {
     const element = container.current!;
     const size = () => ({ width: element.clientWidth, height: element.clientHeight });
-    const u = new uPlot(plotOptions(() => latest.current, size(), onCursor), toData(latest.current), element);
+    const u = new uPlot(plotOptions(() => latest.current, size(), onCursor, element), toData(latest.current), element);
     plot.current = u;
 
     const observer = new ResizeObserver(() => u.setSize(size()));
@@ -60,8 +60,8 @@ function Legend({ model, cursor }: { model: ChartModel; cursor: number | null })
           <div key={s.label}>
             <dt>
               <span
-                className={s.dashed ? 'chart-key chart-key--dashed' : 'chart-key'}
-                style={{ borderColor: `var(--chart-${s.color})` }}
+                className={`chart-key chart-key--${s.stroke}`}
+                style={{ color: `var(--chart-${s.color})` }}
               />
               {s.label}
             </dt>
@@ -90,12 +90,12 @@ interface ChartProps {
 export function Chart({ model, heading, refreshing }: ChartProps) {
   const root = useRef<HTMLElement>(null);
   const near = useNearViewport(root);
-  const dark = usePrefersDark();
+  const colors = useColorKey();
   const [cursor, setCursor] = useState<number | null>(null);
   const empty = model.timestamps.length === 0;
 
   return (
-    <article ref={root} className="card chart" aria-busy={refreshing}>
+    <article ref={root} className="card chart" data-metric={model.metric} aria-busy={refreshing}>
       <header className="chart-heading">
         <h3>{model.title}</h3>
         {heading}
@@ -103,7 +103,7 @@ export function Chart({ model, heading, refreshing }: ChartProps) {
       <div className="chart-plot" role="img" aria-label={model.label}>
         {empty && <p className="chart-empty">该时间范围内暂无数据</p>}
         {!empty && !near && <div className="skeleton chart-canvas" />}
-        {!empty && near && <Plot key={`${model.series.length}-${dark}`} model={model} onCursor={setCursor} />}
+        {!empty && near && <Plot key={`${model.series.length}-${colors}`} model={model} onCursor={setCursor} />}
         {refreshing && (
           <div className="chart-mask">
             <span className="spinner" />

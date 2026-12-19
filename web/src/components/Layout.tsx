@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 interface LayoutProps {
   /** 顶栏左侧标题 */
   brand: ReactNode;
-  /** 顶栏中部导航(公开页不用) */
+  /** 顶栏中部导航(公开页不用);有导航时换成"外壳 + 面板"的后台布局 */
   nav?: ReactNode;
   /** 顶栏右侧 */
   aside?: ReactNode;
@@ -14,7 +14,7 @@ interface LayoutProps {
 /** 公开页与后台共用的页面框架。 */
 export function Layout({ brand, nav, aside, footer, children }: LayoutProps) {
   return (
-    <div className="layout">
+    <div className={nav ? 'layout layout--shell' : 'layout'}>
       <header className="layout-header">
         <div className="layout-inner layout-bar">
           <div className="layout-brand">

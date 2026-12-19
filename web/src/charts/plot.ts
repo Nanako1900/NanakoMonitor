@@ -88,8 +88,10 @@ function hatch(ctx: CanvasRenderingContext2D, x: number, y: number, width: numbe
   ctx.restore();
 }
 
+const isPeak = ({ stroke }: Pick<ChartSeries, 'stroke'>) => stroke === 'dashed';
+
 /** 长时间范围里曲线很密,峰值线画在下层才不会盖住平均值。 */
-export const drawOrder = (series: ChartSeries[]) => [...series].sort((a, b) => Number(b.dashed) - Number(a.dashed));
+export const drawOrder = (series: ChartSeries[]) => [...series].sort((a, b) => Number(isPeak(b)) - Number(isPeak(a)));
 
 /** 两侧都是空值的孤立点连不成线,单独画点,否则会看不见。 */
 export function isolatedPoints(values: ArrayLike<number | null | undefined>) {
@@ -100,20 +102,24 @@ export function isolatedPoints(values: ArrayLike<number | null | undefined>) {
   return indexes;
 }
 
+const DASHES = { solid: undefined, dashed: [4, 4], dotted: [1.5, 3] };
+
 /** getModel 让数据刷新、范围切换时不必重建实例。 */
 export function plotOptions(
   getModel: () => ChartModel,
   size: { width: number; height: number },
   onCursor: (index: number | null) => void,
+  /** 图表所在元素,颜色从这里读:每张图的 --chart-* 由自己的指标决定 */
+  scope: Element,
 ): uPlot.Options {
-  const css = getComputedStyle(document.documentElement);
+  const css = getComputedStyle(scope);
   const token = (name: string) => css.getPropertyValue(name).trim();
   const font = `${token('--text-xs')} ${token('--font-sans')}`;
   const { yKind, series } = getModel();
   const y = Y_AXES[yKind];
   const grid = { stroke: token('--chart-grid'), width: 1 };
   // 只有一条实线时才填充,多条会互相遮盖;ping 图的背景留给丢包色块
-  const filled = series.filter((s) => !s.dashed).length === 1 && !getModel().lossRate;
+  const filled = series.filter((s) => !isPeak(s)).length === 1 && !getModel().lossRate;
   const axis = { stroke: token('--color-text-muted'), font, grid, ticks: { show: false } };
 
   return {
@@ -145,12 +151,12 @@ export function plotOptions(
     ],
     series: [
       {},
-      ...drawOrder(series).map(({ label, color, dashed }) => ({
+      ...drawOrder(series).map(({ label, color, stroke }) => ({
         label,
         stroke: token(`--chart-${color}`),
-        width: dashed ? 1 : 1.5,
-        fill: filled && !dashed ? token('--chart-fill') : undefined,
-        dash: dashed ? [4, 4] : undefined,
+        width: isPeak({ stroke }) ? 1 : 1.5,
+        fill: filled && !isPeak({ stroke }) ? token('--chart-fill') : undefined,
+        dash: DASHES[stroke],
         points: {
           show: () => false,
           filter: (u: uPlot, index: number) => isolatedPoints(u.data[index]),
