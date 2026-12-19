@@ -49,8 +49,12 @@ function useMediaQuery(query: string) {
 /** 宽屏(≥ 768px)用表格,窄屏用卡片。 */
 export const useIsWide = () => useMediaQuery('(min-width: 768px)');
 
-/** 样式表自己会跟随系统主题,只有画布需要知道主题变了。 */
-export const usePrefersDark = () => useMediaQuery('(prefers-color-scheme: dark)');
+/** 样式表自己会跟随系统设置,只有画布需要知道颜色变了。返回值变化时重建图表。 */
+export function useColorKey() {
+  const dark = useMediaQuery('(prefers-color-scheme: dark)');
+  const contrast = useMediaQuery('(prefers-contrast: more)');
+  return `${dark}-${contrast}`;
+}
 
 /** 执行一次写操作,记录进行中和失败状态。 */
 export function useAction() {

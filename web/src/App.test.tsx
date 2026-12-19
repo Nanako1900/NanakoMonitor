@@ -38,7 +38,7 @@ describe('总览', () => {
     expect(names[3]).toBe('洛杉矶-03,离线');
     expect(names[4]).toBe('新加坡-04,等待连接');
     expect(body()).toContain('最后在线 3 小时前');
-    expect(body()).toContain('50.0% · 2.0 GiB / 4.0 GiB');
+    expect(body()).toContain('内存50.0%2.0 / 4.0\u00a0GiB');
   });
 
   it('实时数据到达后自动更新(AC-23)', async () => {

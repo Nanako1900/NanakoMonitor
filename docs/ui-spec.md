@@ -28,74 +28,103 @@
 
 取值以 `web/src/styles.css` 开头的 `:root` 为准,本节与它保持一致;组件里只引用变量名,不写颜色值。
 
-**主题**:浅色、深色各一组颜色,由 `prefers-color-scheme` 跟随系统设置,没有手动开关。`html` 声明 `color-scheme: light dark`,原生控件和滚动条一起切换。图表颜色由 uPlot 在创建实例时通过 `getComputedStyle` 读取,所以 `--chart-*`、`--loss-*` 都写字面值,不引用其他变量;系统切换主题时重建图表实例。
+**主题**:浅色、深色各一组颜色,由 `prefers-color-scheme` 跟随系统设置,没有手动开关。`html` 声明 `color-scheme: light dark`,原生控件和滚动条一起切换。图表颜色由 uPlot 在创建实例时通过 `getComputedStyle` 从**图表所在的元素**读取;系统切换主题或对比度时重建图表实例。
 
-**文字颜色规则**:文字只用 `--color-text`、`--color-text-muted`、`--color-primary`、`--color-danger`,以及实色按钮上的 `--color-on-primary`、`--color-on-danger`。`--color-online`、`--color-offline`、`--color-pending`、`--color-warning` 是**状态色,只用于图标、占用条和边框,不用作文字颜色**。
+**用色原则**:界面只有黑白灰,颜色只出现在数据和状态上。主按钮、开关、轻提示用墨色 `--color-primary`(深色主题下反转);品牌蓝 `--color-focus` 只用于键盘焦点。链接与正文同色,悬停加下划线。
+
+**指标色**:CPU 蓝、内存紫、磁盘青绿、网络靛蓝,只用在标签前的小方块、占用条和曲线上,文字不用。组件用 `data-metric="cpu|mem|disk|net"` 标明指标类型,样式表据此把 `--chart-1`、`--chart-2`、`--chart-fill` 指到该指标的颜色;小方块、占用条正常段和曲线都只读 `--chart-*`。
+
+**系统偏好**:`prefers-reduced-transparency: reduce` 时页头、时间范围栏、悬浮导航的毛玻璃退回实色;`prefers-contrast: more` 时加深边框和次要文字,毛玻璃同样退回实色;`prefers-reduced-motion` 见 [§1.3](#13-尺寸字体与动效)。
+
+**文字颜色规则**:文字只用 `--color-text`、`--color-text-muted`、`--color-danger`,以及实色底上的 `--color-on-primary`、`--color-on-danger`。`--color-online`、`--color-offline`、`--color-pending`、`--color-warning` 是**状态色,只用于图标、占用条和边框,不用作文字颜色**。
 
 ### 1.1 颜色
 
 | 变量 | 浅色 | 深色 | 用途 |
 |---|---|---|---|
-| `--color-bg` | `#f3f5f8` | `#0c1219` | 页面背景 |
-| `--color-surface` | `#ffffff` | `#151d28` | 卡片、表格、对话框 |
-| `--color-subtle` | `#f3f5f8` | `#1d2734` | 悬停底色、标签、命令块 |
-| `--color-border` | `#dfe4eb` | `#2a3647` | 边框、分隔线 |
-| `--color-border-strong` | `#848f9e` | `#67768b` | 输入框边框、按钮悬停边框 |
-| `--color-track` | `#e3e8ee` | `#2c3849` | 占用条底槽、骨架 |
-| `--color-text` | `#16202c` | `#e7ecf3` | 正文 |
-| `--color-text-muted` | `#566273` | `#9dabbd` | 次要文字、标签 |
-| `--color-primary` / `-hover` | `#2457d6` / `#1c46b0` | `#7aa7ff` / `#9cbeff` | 主按钮、链接、占用条正常段 |
-| `--color-on-primary` | `#ffffff` | `#0c1219` | 主色底上的文字 |
-| `--color-danger` / `-hover` | `#c62828` / `#a31f1f` | `#ff8a85` / `#ffaaa6` | 占用 ≥ 90%、危险按钮、错误文字、"离线"文字 |
-| `--color-on-danger` | `#ffffff` | `#0c1219` | 危险色底上的文字 |
-| `--color-danger-soft` | `#fdeeee` | `#35202a` | "离线"徽标底色、危险操作悬停 |
-| `--color-warning-soft` | `#fef6e7` | `#2c2618` | 横条底色 |
-| `--color-online` | `#15924a` | `#3ecb7c` | 在线(状态色) |
-| `--color-offline` | `#d92d2d` | `#f0605c` | 离线(状态色) |
-| `--color-pending` | `#7a8696` | `#8494a8` | 等待连接(状态色) |
-| `--color-warning` | `#c26a05` | `#e9a23b` | 占用 ≥ 80%、横条边框和图标(状态色) |
-| `--color-backdrop` / `--color-mask` | `rgba(22, 32, 44, 0.5)` / `rgba(255, 255, 255, 0.6)` | `rgba(3, 6, 10, 0.7)` / `rgba(21, 29, 40, 0.6)` | 对话框遮罩 / 图表刷新遮罩 |
-| `--shadow-card` / `--shadow-raised` | 见 `styles.css` | 无 / 见 `styles.css` | 卡片 / 菜单、对话框、轻提示、卡片悬停 |
-| `--chart-1` … `--chart-4` | `#2563eb` `#e0700a` `#0f9f8f` `#9333ea` | `#4c8dff` `#e07b1f` `#1aa695` `#b56cf0` | 图表序列,按序取用;避开表示状态的红和绿,相邻两色在红绿色盲下仍可区分 |
-| `--chart-fill` / `--chart-grid` | `rgba(37, 99, 235, 0.08)` / `#e8ecf1` | `rgba(76, 141, 255, 0.12)` / `#232e3d` | 单序列图的面积填充 / 网格线 |
-| `--loss-1` … `--loss-5` | `rgba(217, 45, 45, x)`,x = 0.14 / 0.26 / 0.42 / 0.62 / 0.88 | `rgba(240, 96, 92, x)`,x = 0.2 / 0.34 / 0.5 / 0.68 / 0.9 | 丢包着色,见 [§6.3](#63-ping-图) |
-| `--loss-hatch` | `rgba(255, 255, 255, 0.55)` | `rgba(12, 18, 25, 0.5)` | 100% 丢包的斜纹 |
+| `--color-bg` / `--color-shell` | `#fbfbfb` / `#f3f3f4` | `#101013` / `#0a0a0d` | 页面背景 / 后台外壳 |
+| `--color-surface` | `#ffffff` | `#17171a` | 卡片、表格、对话框 |
+| `--color-subtle` | `#f4f4f5` | `#2a2a2d` | 命令块、卡片按下 |
+| `--color-hover` / `--color-selected` | `#f4f4f5` / `#eeeef0` | `#212124` / `#2f2f33` | 悬停底色 / 当前导航项 |
+| `--color-border` / `-strong` | `#e4e4e7` / `#d4d4d8` | `rgba(255, 255, 255, 0.09)` / `0.16` | 卡片边框、分隔线 / 悬停边框、虚线框 |
+| `--color-control` | `#8b8b94` | `rgba(255, 255, 255, 0.36)` | 输入框和选择列表的边框、关闭状态的开关底槽 |
+| `--color-track` | `#eeeef0` | `#2a2a2d` | 占用条底槽、骨架 |
+| `--color-text` / `-muted` | `#09090b` / `#64636e` | `#fafafa` / `#9f9fa9` | 正文、链接 / 次要文字、标签 |
+| `--color-primary` / `-hover` | `#18181b` / `#27272a` | `#e4e4e7` / `#f4f4f5` | 墨色:主按钮、打开的开关、轻提示、标记 |
+| `--color-on-primary` | `#fafafa` | `#18181b` | 墨色底上的文字 |
+| `--color-focus` | `#0070e3` | `#5fa7ff` | 键盘焦点 |
+| `--color-danger` | `#cc0012` | `#ff6568` | 占用 ≥ 90%、错误文字、"离线"文字 |
+| `--color-danger-fill` / `-hover` | `#e40014` / `#c40011` | `#d4000f` / `#b8000d` | 危险按钮底色 |
+| `--color-on-danger` | `#ffffff` | `#ffffff` | 危险按钮上的文字 |
+| `--color-danger-soft` | `#fdeced` | `#3a1719` | "离线"徽标底色、危险操作悬停 |
+| `--color-warning-soft` | `#fef7e6` | `#2e240f` | 横条底色 |
+| `--color-online` | `#15a047` | `#3fcf6e` | 在线(状态色) |
+| `--color-offline` | `#e40014` | `#ff6568` | 离线(状态色) |
+| `--color-offline-line` / `-tint` | `rgba(228, 0, 20, x)`,x = 0.32 / 0.035 | `rgba(255, 101, 104, x)`,x = 0.38 / 0.06 | 总览卡片离线说明框的边框 / 底色 |
+| `--color-pending` | `#84848d` | `#7f7f89` | 等待连接(状态色) |
+| `--color-warning` | `#c27400` | `#f5a524` | 占用 ≥ 80%、横条边框和图标(状态色) |
+| `--color-segment` / `-on` | `#f4f4f5` / `#ffffff` | `#17171a` / `#2f2f33` | 时间范围切换的底槽 / 选中项 |
+| `--color-card-foot` | `#fafafa` | `#141417` | 总览卡片底部信息条 |
+| `--color-backdrop` / `--color-mask` | `rgba(9, 9, 11, 0.18)` / `rgba(255, 255, 255, 0.6)` | `rgba(0, 0, 0, 0.55)` / `rgba(23, 23, 26, 0.6)` | 对话框遮罩 / 图表刷新遮罩 |
+| `--shadow-card` / `--shadow-raised` | 见 `styles.css` | 见 `styles.css` | 卡片 / 菜单、对话框、轻提示、悬浮导航、卡片悬停 |
+| `--cpu` / `-2` / `-fill` | `#2171cc` / `#5894e0` / `rgba(33, 113, 204, 0.1)` | `#5fa7ff` / `#4c88d3` / `rgba(95, 167, 255, 0.14)` | CPU、负载、进程 |
+| `--mem` / `-2` / `-fill` | `#8250df` / `#a67fe8` / `rgba(130, 80, 223, 0.1)` | `#b392f0` / `#9479c5` / `rgba(179, 146, 240, 0.14)` | 内存 |
+| `--disk` / `-2` / `-fill` | `#0f8a7e` / `#45a198` / `rgba(15, 138, 126, 0.1)` | `#3cc5b0` / `#34a292` / `rgba(60, 197, 176, 0.14)` | 磁盘、挂载点 |
+| `--net` / `-2` / `-fill` | `#5b5bd6` / `#8c8ce2` / `rgba(91, 91, 214, 0.1)` | `#8e8cf5` / `#7675c9` / `rgba(142, 140, 245, 0.14)` | 网络、流量、连接、ping |
+| `--chart-grid` | `#f0f0f2` | `#1f1f23` | 网格线 |
+| `--loss-1` … `--loss-5` | `rgba(228, 0, 20, x)`,x = 0.08 / 0.18 / 0.32 / 0.5 / 0.8 | `rgba(255, 101, 104, x)`,x = 0.14 / 0.26 / 0.42 / 0.6 / 0.86 | 丢包着色,见 [§6.3](#63-ping-图) |
+| `--loss-hatch` | `rgba(255, 255, 255, 0.55)` | `rgba(0, 0, 0, 0.45)` | 100% 丢包的斜纹 |
 
 ### 1.2 对比度
 
-按 WCAG 公式计算。文字都不低于 4.5:1,图标、占用条和输入框边框都不低于 3:1。
+按 WCAG 公式计算(半透明色先与底色混合,小数向下取整)。文字都不低于 4.5:1,图标、占用条、图表曲线、焦点环、输入框边框和开关底槽都不低于 3:1。卡片边框和分隔线只是装饰,不作要求。
 
 | 前景 / 背景 | 浅色 | 深色 |
 |---|---|---|
-| `text` / `bg` · `surface` · `subtle` | 15.06 · 16.44 · 15.06 | 15.85 · 14.29 · 12.71 |
-| `text-muted` / `bg` · `surface` · `subtle` | 5.67 · 6.19 · 5.67 | 8.06 · 7.26 · 6.46 |
-| `primary` / `bg` · `surface` · `subtle` | 5.64 · 6.16 · 5.64 | 7.88 · 7.11 · 6.32 |
-| `on-primary` / `primary` · `primary-hover` | 6.16 · 8.23 | 7.88 · 10.05 |
-| `danger` / `surface` · `subtle` · `danger-soft` | 5.62 · 5.15 · 4.99 | 7.45 · 6.63 · 6.63 |
-| `on-danger` / `danger` · `danger-hover` | 5.62 · 7.57 | 8.27 · 10.35 |
-| `text` / `warning-soft` | 15.31 | 12.66 |
-| `surface` / `text`(轻提示、长按提示) | 16.44 | 14.29 |
-| `online` · `offline` · `pending` · `warning` / `surface`(非文字) | 4.01 · 4.81 · 3.70 · 3.92 | 8.11 · 5.28 · 5.48 · 7.83 |
-| `offline` / `danger-soft`,`warning` / `warning-soft`(非文字) | 4.27,3.65 | 4.70,6.94 |
-| `primary` · `warning` · `danger` / `track`(非文字) | 5.00 · 3.18 · 4.56 | 4.97 · 5.48 · 5.22 |
-| `border-strong` / `surface`(非文字) | 3.28 | 3.67 |
+| `text` / `bg` · `surface` · `shell` · `subtle` · `selected` · `warning-soft` · `segment-on` | 19.22 · 19.89 · 17.94 · 18.10 · 17.17 · 18.62 · 19.89 | 18.19 · 17.13 · 18.94 · 13.70 · 12.77 · 14.62 · 12.77 |
+| `text-muted` / `bg` · `surface` · `shell` · `subtle` · `selected` · `card-foot` · `segment` | 5.71 · 5.91 · 5.33 · 5.37 · 5.10 · 5.66 · 5.37 | 7.24 · 6.82 · 7.53 · 5.45 · 5.08 · 7.00 · 6.82 |
+| `on-primary` / `primary` · `primary-hover` | 16.97 · 14.27 | 13.96 · 16.11 |
+| `on-danger` / `danger-fill` · `danger-fill-hover` | 4.87 · 6.25 | 5.51 · 6.89 |
+| `danger` / `surface` · `bg` · `hover` · `danger-soft` | 5.87 · 5.67 · 5.34 · 5.14 | 6.22 · 6.61 · 5.59 · 5.55 |
+| `online` / `surface` · `bg` · `hover`(非文字) | 3.41 · 3.29 · 3.10 | 8.82 · 9.37 · 7.92 |
+| `pending` / `surface` · `bg` · `hover`(非文字) | 3.70 · 3.58 · 3.37 | 4.51 · 4.79 · 4.05 |
+| `offline` / `surface` · `danger-soft`(非文字) | 4.87 · 4.26 | 6.22 · 5.55 |
+| `warning` / `surface` · `warning-soft` · `track`(非文字) | 3.62 · 3.39 · 3.12 | 8.76 · 7.48 · 7.01 |
+| `danger` / `track`(非文字) | 5.06 | 4.98 |
+| `cpu` / `surface` · `track`(非文字) | 4.88 · 4.21 | 7.20 · 5.76 |
+| `mem` / `surface` · `track`(非文字) | 5.04 · 4.35 | 7.05 · 5.64 |
+| `disk` / `surface` · `track`(非文字) | 4.23 · 3.65 | 8.35 · 6.68 |
+| `net` / `surface`(非文字) | 5.36 | 6.15 |
+| `net` / 描边底色 `surface`(非文字,ping 曲线穿过丢包色块时,见 [§6.3](#63-ping-图)) | 5.36 | 6.15 |
+| `cpu-2` / `surface`(非文字) | 3.12 | 4.91 |
+| `mem-2` / `surface`(非文字) | 3.07 | 4.94 |
+| `disk-2` / `surface`(非文字) | 3.08 | 5.73 |
+| `net-2` / `surface`(非文字) | 3.01 | 4.39 |
+| `control` / `surface`(非文字) | 3.37 | 3.33 |
+| `focus` / `surface` · `bg` · `shell`(非文字) | 4.74 · 4.58 · 4.27 | 7.20 · 7.65 · 7.96 |
 
 ### 1.3 尺寸、字体与动效
 
 | 变量 | 值 | 用途 |
 |---|---|---|
 | `--space-1` `--space-2` `--space-3` `--space-4` `--space-6` `--space-8` | 4 / 8 / 12 / 16 / 24 / 32 px | 间距 |
-| `--radius` / `--radius-lg` / `--radius-full` | 8px / 12px / 999px | 控件 / 卡片和对话框 / 标签和占用条 |
-| `--text-xs` `--text-sm` `--text-md` `--text-lg` `--text-xl` | 12 / 14 / 16 / 20 / 24 px | 字号:页面标题用 xl,实时数据主数字和对话框标题用 lg,区块标题用 md |
+| `--card-pad` | 16px;窄屏 14px | 卡片内边距 |
+| `--radius-sm` / `--radius` / `--radius-md` | 6 / 8 / 10 px | 标签、菜单项 / 输入框、命令块 / 横条、菜单、轻提示 |
+| `--radius-lg` / `--radius-xl` / `--radius-full` | 12px / 14px / 999px | 卡片和后台面板 / 对话框 / 按钮、分段控件、导航、占用条 |
+| `--text-xs` `--text-ui` `--text-sm` `--text-title` `--text-md` | 12 / 13 / 14 / 15 / 16 px | 标签和小标题 / 数据和表格 / 正文和按钮 / 机器名和顶栏标题 / 区块标题和输入框 |
+| `--text-lg` `--text-page` `--text-xl` | 20 / 24 / 28 px;窄屏 xl 为 24 px | 对话框标题 / 后台页面标题 / 详情页机器名 |
 | `--font-sans` | `system-ui, "PingFang SC", "Microsoft YaHei", sans-serif` | 正文;只用系统字体,不加载外部资源 |
 | `--font-mono` | `ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace` | 命令、key、数值表格 |
 | `--content-max` | 1200px | 内容区最大宽度 |
 | `--card-min` | 300px | 总览卡片最小宽度 |
-| `--chart-h` / `--chart-h-narrow` | 200px / 160px | 图表绘图区高度(宽屏 / 窄屏) |
-| `--hit-min` | 44px;宽屏且用鼠标(`pointer: fine`)时 36px | 可点区域最小边长 |
+| `--chart-h` / `--chart-h-narrow` | 180px / 160px | 图表绘图区高度(宽屏 / 窄屏) |
+| `--hit-min` | 44px;宽屏且用鼠标(`pointer: fine`)时 32px | 可点区域最小边长 |
+| `--header-h` | 53px | 吸顶页头的高度,时间范围栏吸在它下面 |
+| `--bar-opacity` / `--bar-blur` | 86% / `blur(12px)` | 页头、时间范围栏、悬浮导航的毛玻璃 |
 | `--transition` | `0.15s ease-out` | 悬停、按下、开关的过渡 |
+| `--ease` | `cubic-bezier(0.23, 1, 0.32, 1)` | 卡片悬停、开关滑块 |
 
-实时变化的数字用等宽数字(`tabular-nums`)。`prefers-reduced-motion: reduce` 时关闭全部动画和过渡。悬停样式只写在 `@media (hover: hover)` 里,触屏点按后不会残留。
+总览卡片的百分比为 22px(卡片窄于 340px 时按比例缩小,最小 18px),实时数据主数字为 26px。大标题和大数字的字距收紧。实时变化的数字用等宽数字(`tabular-nums`)。`prefers-reduced-motion: reduce` 时关闭全部动画和过渡。悬停样式只写在 `@media (hover: hover)` 里,触屏点按后不会残留。
 
 **图标**:内联 SVG(`components/Icon.tsx`),颜色取 `currentColor`,一律 `aria-hidden`,含义由旁边的文字或按钮的 `aria-label` 给出。
 
@@ -149,19 +178,19 @@ flowchart TD
 | 条件 | 文案 | 图标 |
 |---|---|---|
 | `online = true` | 在线 | 实心圆点,`--color-online` |
-| `online = false` 且 `last_seen_at` 非空 | 离线 | 圆圈加叉,`--color-offline`;徽标带 `--color-danger-soft` 底色,文字用 `--color-danger` |
+| `online = false` 且 `last_seen_at` 非空 | 离线 | 圆圈加叉,`--color-offline`;徽标带 `--color-danger-soft` 底色和浅红细边框,文字用 `--color-danger` |
 | `online = false` 且 `last_seen_at = null` | 等待连接 | 虚线圆圈,`--color-pending` |
 
-图标 + 文字,三种图标轮廓不同,不只靠颜色区分。状态色只用于图标,在线和等待连接的文字用 `--color-text`([§1](#1-设计变量) 文字颜色规则)。离线时在徽标旁(总览卡片为标题下方一行)显示"最后在线 {相对时间}"(AC-25)。
+图标 + 文字,三种图标轮廓不同,不只靠颜色区分。状态色只用于图标,在线和等待连接的文字用 `--color-text`([§1](#1-设计变量) 文字颜色规则);总览卡片里在线是常态,文字用 `--color-text-muted`。离线时在徽标旁显示"最后在线 {相对时间}"(AC-25),总览卡片的位置见 [§4](#4-页面总览)。
 
 ### 3.2 占用条 `UsageBar`
 
-显示 `used / total` 的百分比。< 80% 用 `--color-primary`,80%–< 90% 用 `--color-warning`,≥ 90% 用 `--color-danger`。总览卡片和实时数据里的百分比在 ≥ 80% 时前面加警示图标,≥ 90% 时数字也用 `--color-danger`。`total = 0` 时显示 `—`,不画条。带 `role="meter"`、`aria-valuenow`、`aria-label`(如"内存使用率")。
+显示 `used / total` 的百分比。条高 4px。< 80% 用所属指标的颜色 `--chart-1`,80%–< 90% 用 `--color-warning`,≥ 90% 用 `--color-danger`。总览卡片和实时数据里的百分比在 ≥ 80% 时前面加警示图标,≥ 90% 时数字也用 `--color-danger`。`UsageBar` 与百分比数字 `UsageValue` 共用同一处阈值定义。`total = 0` 时显示 `—`,不画条(总览卡片留一条空底槽,保持三栏对齐)。带 `role="meter"`、`aria-valuenow`、`aria-label`(如"内存使用率")。
 
 ### 3.3 二次确认对话框 `ConfirmDialog`
 
 - `role="alertdialog"`,`aria-labelledby` 指向标题,`aria-describedby` 指向正文;焦点锁在对话框内,**初始焦点在"取消"**。
-- 按钮:左"取消",右危险按钮(`--color-danger` 底色),文字见各调用处。
+- 按钮:左"取消",右危险按钮(`--color-danger-fill` 底色),文字见各调用处。
 - Esc 或点遮罩 = 取消;请求进行中两者无效,两个按钮都禁用,危险按钮文字改为"…中"(如"删除中…")。
 - 请求失败:对话框不关闭,在按钮上方显示错误(按 [§3.6](#36-错误处理))。成功:关闭对话框,焦点回到触发按钮所在行;若该行已删除,回到列表标题。
 
@@ -212,20 +241,18 @@ flowchart TD
 
 1. 顶栏:左"NanakoMonitor";右侧小字"共 {N} 台 · 在线 {M} 台"。
 2. 实时连接横条(仅断开时)。
-3. 卡片网格:`repeat(auto-fill, minmax(var(--card-min), 1fr))`,间距 `--space-4`。375px 时一列,宽屏 3–4 列。顺序与接口返回一致(AC-20)。
+3. 卡片网格:`repeat(auto-fill, minmax(var(--card-min), 1fr))`,间距 `--space-3`。375px 时一列,1280px 时 3 列。顺序与接口返回一致(AC-20)。
 4. 页脚:右侧链接"管理后台"→ `/admin`。
 
 **机器卡片**(整卡是指向 `/machines/{id}` 的链接)
 
-| 行 | 内容 | 字段 |
+| 区块 | 内容 | 字段 |
 |---|---|---|
-| 标题 | 左侧名称(最多 2 行,超出省略),右侧状态徽标;离线时下方一行"最后在线 {相对时间}",整卡边框用 `--color-offline` | `name`、`online`、`last_seen_at` |
-| 系统 | `{os_name} · {arch}`,单行省略 | `system_info.os_name`、`system_info.arch` |
-| CPU | 占用条 + `{cpu_pct}%` + `{cpu_cores} 核` | `latest_metrics.cpu_pct`、`system_info.cpu_cores` |
-| 内存 | 占用条 + `{used} / {total}` | `mem_used_bytes`、`mem_total_bytes` |
-| 磁盘 | 占用条 + `{used} / {total}` | `disk_used_bytes`、`disk_total_bytes` |
-| 网络 | `↓ {net_rx_bps}  ↑ {net_tx_bps}` | `net_rx_bps`、`net_tx_bps` |
-| 运行 | `运行 {uptime}` | `uptime_seconds` |
+| 标题 | 左侧名称(单行省略),右侧状态徽标;下一行 `{os_name} · {arch}`,单行省略,没有机器信息时不显示这一行 | `name`、`online`、`system_info.os_name`、`system_info.arch` |
+| 三栏占用 | CPU、内存、磁盘并排。每栏自上而下:指标色小方块 + 标签、大号百分比、占用条、说明(`{cpu_cores} 核` 或 `{used} / {total}`,窄时换行,不省略) | `cpu_pct`、`cpu_cores`、`mem_*_bytes`、`disk_*_bytes` |
+| 底部信息条 | 浅灰底,三栏与上面对齐:"↓ 下行"、"↑ 上行"、"运行" | `net_rx_bps`、`net_tx_bps`、`uptime_seconds` |
+
+`latest_metrics = null` 时,三栏和信息条整块换成一个虚线框,框里是状态图标加一句说明,不铺一排 `—`。卡片边框和文字不因离线变色。
 
 **状态**
 
@@ -234,10 +261,11 @@ flowchart TD
 | 加载中 | 3 张骨架卡片,`aria-busy="true"` |
 | 空(`machines: []`) | 居中文字 **"暂无机器"**(AC-43),无按钮 |
 | 正常 | 卡片网格;`realtime` 到达即更新数值,不刷新页面(AC-23) |
-| 离线 | 徽标"离线"+"最后在线 {相对时间}";`latest_metrics` 为 `null` 时 CPU、内存、磁盘、网络、运行几行都显示 `—`,卡片整体文字用 `--color-text-muted`(AC-25) |
-| 等待连接 | 徽标"等待连接";`system_info`、`latest_metrics` 为 `null`,各行显示 `—` |
+| 离线 | 徽标"离线";说明框为淡红底、红色虚线,"已离线 · 最后在线 {相对时间}"(AC-25)。仍带着 `latest_metrics` 时照常显示三栏,并在系统那一行下面加一行"最后在线 {相对时间}" |
+| 等待连接 | 徽标"等待连接";说明框"等待 agent 首次连接" |
+| 在线但还没有数据 | 说明框"已连接,等待第一份数据" |
 | 错误 | "加载失败:{error.message}" + 按钮"重试" |
-| 内容过长 | 名称两行省略、系统单行省略,`title` 属性给完整文字 |
+| 内容过长 | 名称、系统都是单行省略,`title` 属性给完整文字 |
 
 **可访问性**:卡片链接的可读名称为"{name},{在线 / 离线 / 等待连接}";Tab 顺序按卡片顺序。
 
@@ -318,7 +346,7 @@ flowchart TD
 
 ### 6.1 时间范围切换
 
-分段按钮,`role="radiogroup"`,`aria-label="时间范围"`,方向键切换。
+胶囊形分段按钮(浅灰底槽,选中项是白色胶囊加轻阴影),吸在页头下面,`role="radiogroup"`,`aria-label="时间范围"`,方向键切换。
 
 | 文案 | `range` | 返回精度(`step_seconds`) |
 |---|---|---|
@@ -335,17 +363,18 @@ flowchart TD
 
 数据来自 `MetricsHistoryResponse.series`。X 轴范围固定为 `from_ts`–`to_ts`(Unix 秒,按浏览器时区显示)。宽屏两列网格,窄屏一列。
 
-| 图 | 序列(颜色按 `--chart-1` 起依次取) | Y 轴 |
+| 图(`data-metric`) | 序列(第一条取 `--chart-1`,其余取 `--chart-2`) | Y 轴 |
 |---|---|---|
-| CPU 使用率 | `cpu_pct`;`step_seconds > 30` 时加虚线"峰值" `cpu_max_pct` | 0–100% |
-| 负载 | `load_1`、`load_5`、`load_15` | 自动 |
-| 内存 | 内存 `mem_used_bytes / mem_total_bytes`、Swap `swap_used_bytes / swap_total_bytes`(总量为 0 的点画空) | 0–100% |
-| 磁盘使用 | `disk_used_bytes / disk_total_bytes` | 0–100% |
-| 磁盘读写 | 读 `disk_read_bps`、写 `disk_write_bps` | 字节速率 |
-| 网络 | 下行 `net_rx_bps`、上行 `net_tx_bps`;`step_seconds > 30` 时加虚线峰值 `net_rx_max_bps`、`net_tx_max_bps` | 字节速率 |
-| 连接数 | TCP `tcp_conns`、UDP `udp_conns` | 自动 |
-| 进程数 | `process_count` | 自动 |
+| CPU 使用率(`cpu`) | `cpu_pct`;`step_seconds > 30` 时加虚线"峰值" `cpu_max_pct` | 0–100% |
+| 负载(`cpu`) | `load_1`、`load_5`、`load_15`(点线) | 自动 |
+| 内存(`mem`) | 内存 `mem_used_bytes / mem_total_bytes`、Swap `swap_used_bytes / swap_total_bytes`(总量为 0 的点画空) | 0–100% |
+| 磁盘使用(`disk`) | `disk_used_bytes / disk_total_bytes` | 0–100% |
+| 磁盘读写(`disk`) | 读 `disk_read_bps`、写 `disk_write_bps` | 字节速率 |
+| 网络(`net`) | 下行 `net_rx_bps`、上行 `net_tx_bps`;`step_seconds > 30` 时加虚线峰值 `net_rx_max_bps`、`net_tx_max_bps`,颜色与各自的实线相同 | 字节速率 |
+| 连接数(`net`) | TCP `tcp_conns`、UDP `udp_conns` | 自动 |
+| 进程数(`cpu`) | `process_count` | 自动 |
 
+- **同图多条线**:同一色相只分深浅两档(再浅就达不到 3:1),更多的线用线型区分:虚线是峰值,点线是第三条线。图例的短线与曲线线型一致。
 - **缺口**:相邻 `timestamps` 之差大于 `1.5 × step_seconds` 时,在中间插入 `null`,曲线断开,不连线跨过缺口。
 - **填充**:只有一条实线序列的图,在曲线下方用 `--chart-fill` 填充;多条序列和 ping 图不填充。
 - **X 轴刻度**:`1h`/`6h`/`24h` 用 `HH:mm`;`7d`/`30d` 用 `MM-DD`;`1y` 用 `YYYY-MM`。
@@ -356,7 +385,7 @@ flowchart TD
 数据来自 `PingHistoryResponse.targets`,**每个元素一张图**,按 `sort_order` 排序。窄屏一列,宽屏两列。
 
 - **标题**:`name` + 类型标签(`icmp` 显示"ICMP",`tcp` 显示"TCP")。标题右侧给出整个范围的汇总:"平均延迟 {avg} ms · 丢包 {Σloss_count / Σsent_count}%"。平均延迟取 `avg_rtt_ms` 非空点的平均值;全部为空时显示"平均延迟 —"。
-- **曲线**:`avg_rtt_ms`,颜色 `--chart-1`,Y 轴单位 ms,从 0 起。`null` 点断开曲线。
+- **曲线**:`avg_rtt_ms`,`data-metric="net"`,颜色 `--chart-1`,Y 轴单位 ms,从 0 起。`null` 点断开曲线。曲线下面先用同样的数据画一条 `--color-surface` 描边,每侧比曲线宽 2px:曲线穿过丢包色块时两侧仍是卡片底色,对比度不受色块深浅影响。描边不进图例。
 - **丢包着色**:对每个 `loss_rate > 0` 的点,在 `[timestamps[i], timestamps[i] + step_seconds)` 时段画满高的背景色块(画在曲线下层):
 
 | 丢包率 `loss_rate` | 颜色 |
@@ -391,8 +420,10 @@ flowchart TD
 
 ### 7.1 布局
 
-- **宽屏顶栏**(一行):左"NanakoMonitor 管理后台";中导航"机器"(`/admin`)、"目标"(`/admin/targets`)、"公开页面 ↗"(`/`,新标签页);右头像 + `name` + 按钮"退出"。
-- **窄屏顶栏**(两行):第一行左标题、右头像按钮(点开菜单:`name`、"退出");第二行导航三项等分。
+- **外壳 + 面板**:宽屏时整页是浅灰外壳(`--color-shell`),内容放在一块带边框的圆角面板(`--color-bg`)里;窄屏没有面板,内容直接放在外壳上。
+- **宽屏顶栏**(一行,吸顶):左"NanakoMonitor 管理后台";中为胶囊形导航"机器"(`/admin`)、"目标"(`/admin/targets`)、"公开页面 ↗"(`/`,新标签页);右头像 + `name` + 按钮"退出"。
+- **窄屏顶栏**(一行,吸顶):左标题、右头像按钮(点开菜单:`name`、"退出")。
+- **窄屏导航**:底部悬浮的胶囊栏,三项等分,避开 `safe-area-inset-bottom`。页面末尾、轻提示和键盘焦点都要让开它;打开的菜单盖在它上面。
 - 头像来自 `picture`(`<img referrerpolicy="no-referrer">`,圆形,尺寸 `--space-8`)。`picture` 为空字符串或加载失败时,显示 `name` 首字的圆形色块(AC-2)。
 - 页脚小字:"面板版本 {panel_version}"。
 
@@ -595,11 +626,11 @@ flowchart TD
 1. 全局 `box-sizing: border-box`;内容区左右内边距 `--space-4`,可用宽度 343px。
 2. 总览卡片一列([§4](#4-页面总览))。
 3. 详情页机器信息、实时数据、图表都是一列;图表宽度跟随容器,高度 `--chart-h-narrow`。
-4. 时间范围切换器 6 个按钮在一行内放下(每个约 52px,文字用 `--text-sm`);放不下时允许折成两行,不允许横向滚动。
+4. 时间范围切换器 6 个按钮在一行内放下(每个约 52px,文字用 `--text-ui`);放不下时允许折成两行,不允许横向滚动。
 5. 后台表格在窄屏换成卡片([§8.2](#82-机器列表)、[§9.1](#91-布局))。
-6. 安装命令、卸载命令、key、IPv6、长名称全部换行或省略([§3.4](#34-复制块-copyblock))。
+6. 安装命令、卸载命令、key、IPv6、长名称全部换行或省略([§3.4](#34-复制块-copyblock));总览卡片始终保持三栏,说明文字换行。
 7. 对话框在窄屏为全屏面板,底部按钮固定;内容超高时面板内部滚动。
-8. 所有可点元素(开关、上移 / 下移、菜单、复制)最小 `--hit-min`。
+8. 所有可点元素(开关、上移 / 下移、菜单、复制、底部导航)最小 `--hit-min`;底部悬浮导航不能挡住最后一行的操作([§7.1](#71-布局))。
 9. 验收方法:375px、768px、1280px 三个宽度各走一遍,另用 50 个字符的机器名、IPv6 地址、64 个挂载点的数据各试一次。
 
 ## 12. AC 对照

@@ -1,4 +1,4 @@
-import { formatPercent } from '../lib/format';
+import { EMPTY } from '../lib/format';
 import { Icon } from './Icon';
 
 function usageLevel(pct: number) {
@@ -6,7 +6,7 @@ function usageLevel(pct: number) {
   return pct >= 80 ? 'warning' : 'normal';
 }
 
-/** pct 为 null(总量为 0 或没有数据)时不画条,由旁边的文字显示"—"。 */
+/** 正常段取所在 [data-metric] 的指标色。pct 为 null(总量为 0 或没有数据)时不画条,由旁边的文字显示"—"。 */
 export function UsageBar({ label, pct }: { label: string; pct: number | null }) {
   if (pct == null) return null;
   const value = Math.min(100, Math.max(0, pct));
@@ -26,11 +26,13 @@ export function UsageBar({ label, pct }: { label: string; pct: number | null }) 
 
 /** 百分比数字;占用 ≥ 80% 时前面加警示图标,≥ 90% 时数字也变色。 */
 export function UsageValue({ pct }: { pct: number | null }) {
-  const level = pct == null ? 'normal' : usageLevel(pct);
+  if (pct == null) return <strong>{EMPTY}</strong>;
+  const level = usageLevel(pct);
   return (
     <strong className={`level level--${level}`}>
       {level !== 'normal' && <Icon name="alert" className={`icon--${level}`} />}
-      {formatPercent(pct)}
+      {pct.toFixed(1)}
+      <span className="level-unit">%</span>
     </strong>
   );
 }

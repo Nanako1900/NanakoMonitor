@@ -11,8 +11,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const series = (label: string): ChartSeries => ({ label, color: 1, dashed: false, values: [1, 2], text: () => '' });
+const series = (label: string): ChartSeries => ({ label, color: 1, stroke: 'solid', values: [1, 2], text: () => '' });
 const model = (labels: string[]): ChartModel => ({
+  metric: 'cpu',
   title: 'CPU 使用率',
   label: 'CPU 使用率',
   window: { range: '1h', from: 0, to: 60, step: 30 },
@@ -79,4 +80,36 @@ it('系统切换深浅主题时重建图表,换上新主题的颜色', () => {
   });
   expect(plots).toHaveLength(2);
   expect(plots[0].destroy).toHaveBeenCalled();
+});
+
+it('颜色取自图表所在的元素,每张图用自己指标的颜色', () => {
+  stubPlots();
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  // jsdom 不支持自定义属性继承,只能检查颜色是从哪个元素读的
+  const read = vi.spyOn(window, 'getComputedStyle');
+  render(<Chart model={{ ...model(['内存']), metric: 'mem' }} refreshing={false} />);
+  expect(read.mock.lastCall![0].closest('[data-metric]')!.getAttribute('data-metric')).toBe('mem');
+  read.mockRestore();
+});
+
+it('ping 图在曲线下面垫一条同样数据的底色描边,其他图没有;图例不受影响', () => {
+  stubPlots();
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  const colors: Record<string, string> = { '--color-surface': '#fff', '--chart-1': '#5b5bd6' };
+  const read = vi
+    .spyOn(window, 'getComputedStyle')
+    .mockReturnValue({ getPropertyValue: (name: string) => colors[name] ?? '' } as CSSStyleDeclaration);
+
+  const { container } = render(<Chart model={{ ...model(['平均']), lossRate: [30, 60] }} refreshing={false} />);
+  const [options, data] = vi.mocked(uPlot).mock.lastCall!;
+  const [, outline, line] = options.series;
+  expect(options.series).toHaveLength(3);
+  expect([outline.stroke, line.stroke]).toEqual(['#fff', '#5b5bd6']);
+  expect(outline.width! - line.width!).toBe(4);
+  expect(data).toEqual([[0, 30], [1, 2], [1, 2]]);
+  expect(container.querySelectorAll('.chart-key')).toHaveLength(1);
+
+  render(<Chart model={model(['CPU'])} refreshing={false} />);
+  expect(vi.mocked(uPlot).mock.lastCall![0].series).toHaveLength(2);
+  read.mockRestore();
 });

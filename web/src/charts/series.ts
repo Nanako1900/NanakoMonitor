@@ -1,5 +1,6 @@
 import type { HistoryRange, MetricsHistoryResponse, PingColumnarSeries, TargetPingHistory } from '../api/types';
 import { formatCount, formatLoad, formatMs, formatPercent, formatRate, formatUsedOfTotal, percentOf } from '../lib/format';
+import type { Metric } from '../lib/machine';
 
 type Column = (number | null)[];
 
@@ -23,8 +24,9 @@ export interface ChartSeries {
   /** 光标图例里的文字 */
   text: (index: number) => string;
   /** 取 --chart-{color} */
-  color: 1 | 2 | 3 | 4;
-  dashed: boolean;
+  color: 1 | 2;
+  /** dashed 只用于峰值,画在下层;dotted 用于同一张图的第三条线 */
+  stroke: 'solid' | 'dashed' | 'dotted';
 }
 
 export interface TimeWindow {
@@ -35,6 +37,8 @@ export interface TimeWindow {
 }
 
 export interface ChartModel {
+  /** 决定曲线颜色 */
+  metric: Metric;
   title: string;
   label: string;
   window: TimeWindow;
@@ -90,8 +94,8 @@ const line = (
   color: ChartSeries['color'],
   values: Column,
   format: (value: number | null) => string,
-  dashed = false,
-): ChartSeries => ({ label, color, values, dashed, text: (i) => format(values[i]) });
+  stroke: ChartSeries['stroke'] = 'solid',
+): ChartSeries => ({ label, color, values, stroke, text: (i) => format(values[i]) });
 
 function usageLine(label: string, color: ChartSeries['color'], used: Column, total: Column): ChartSeries {
   const values = used.map((value, i) => percentOf(value, total[i]));
@@ -99,7 +103,7 @@ function usageLine(label: string, color: ChartSeries['color'], used: Column, tot
     label,
     color,
     values,
-    dashed: false,
+    stroke: 'solid',
     text: (i) => {
       const pct = values[i];
       return pct == null ? formatPercent(null) : `${formatPercent(pct)}(${formatUsedOfTotal(used[i]!, total[i]!)})`;
@@ -116,6 +120,7 @@ export function metricsCharts(response: MetricsHistoryResponse): ChartModel[] {
 
   // 文字摘要取第一条序列;peak 是它的桶内峰值列,缺省用序列自身
   const chart = (
+    metric: Metric,
     title: string,
     yKind: YKind,
     series: ChartSeries[],
@@ -125,31 +130,34 @@ export function metricsCharts(response: MetricsHistoryResponse): ChartModel[] {
     const average = stats(series[0].values)?.avg;
     const max = stats(peak)?.max;
     const text = average != null && max != null ? `平均 ${format(average)},最高 ${format(max)}` : '暂无数据';
-    return { title, yKind, series, window, timestamps, label: `${title},最近 ${rangeLabel(window.range)},${text}` };
+    return { metric, title, yKind, series, window, timestamps, label: `${title},最近 ${rangeLabel(window.range)},${text}` };
   };
 
   return [
     chart(
+      'cpu',
       'CPU 使用率',
       'percent',
       [
         line('CPU', 1, c.cpu_pct, formatPercent),
-        ...(aggregated ? [line('峰值', 2, c.cpu_max_pct, formatPercent, true)] : []),
+        ...(aggregated ? [line('峰值', 2, c.cpu_max_pct, formatPercent, 'dashed')] : []),
       ],
       formatPercent,
       c.cpu_max_pct,
     ),
     chart(
+      'cpu',
       '负载',
       'load',
       [
         line('1 分钟', 1, c.load_1, formatLoad),
         line('5 分钟', 2, c.load_5, formatLoad),
-        line('15 分钟', 3, c.load_15, formatLoad),
+        line('15 分钟', 2, c.load_15, formatLoad, 'dotted'),
       ],
       formatLoad,
     ),
     chart(
+      'mem',
       '内存',
       'percent',
       [
@@ -158,14 +166,22 @@ export function metricsCharts(response: MetricsHistoryResponse): ChartModel[] {
       ],
       formatPercent,
     ),
-    chart('磁盘使用', 'percent', [usageLine('磁盘', 1, c.disk_used_bytes, c.disk_total_bytes)], formatPercent),
     chart(
+      'disk',
+      '磁盘使用',
+      'percent',
+      [usageLine('磁盘', 1, c.disk_used_bytes, c.disk_total_bytes)],
+      formatPercent,
+    ),
+    chart(
+      'disk',
       '磁盘读写',
       'rate',
       [line('读', 1, c.disk_read_bps, formatRate), line('写', 2, c.disk_write_bps, formatRate)],
       formatRate,
     ),
     chart(
+      'net',
       '网络',
       'rate',
       [
@@ -173,8 +189,8 @@ export function metricsCharts(response: MetricsHistoryResponse): ChartModel[] {
         line('上行', 2, c.net_tx_bps, formatRate),
         ...(aggregated
           ? [
-              line('下行峰值', 3, c.net_rx_max_bps, formatRate, true),
-              line('上行峰值', 4, c.net_tx_max_bps, formatRate, true),
+              line('下行峰值', 1, c.net_rx_max_bps, formatRate, 'dashed'),
+              line('上行峰值', 2, c.net_tx_max_bps, formatRate, 'dashed'),
             ]
           : []),
       ],
@@ -182,12 +198,13 @@ export function metricsCharts(response: MetricsHistoryResponse): ChartModel[] {
       c.net_rx_max_bps,
     ),
     chart(
+      'net',
       '连接数',
       'count',
       [line('TCP', 1, c.tcp_conns, formatCount), line('UDP', 2, c.udp_conns, formatCount)],
       formatCount,
     ),
-    chart('进程数', 'count', [line('进程', 1, c.process_count, formatCount)], formatCount),
+    chart('cpu', '进程数', 'count', [line('进程', 1, c.process_count, formatCount)], formatCount),
   ];
 }
 
@@ -215,6 +232,7 @@ export function pingChart({ name, series }: TargetPingHistory, window: TimeWindo
   const { latency, loss } = pingSummary(series);
   const hasData = rawTimestamps.length > 0;
   return {
+    metric: 'net',
     title: name,
     label: `${name} 延迟,最近 ${rangeLabel(window.range)},${hasData ? `平均 ${latency},丢包 ${loss}` : '暂无数据'}`,
     window,
