@@ -3,10 +3,10 @@ import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
 import { formatDateTime } from '../lib/format';
 import { useColorKey, useNearViewport } from '../lib/hooks';
-import { drawOrder, plotOptions } from './plot';
+import { drawnLines, plotOptions } from './plot';
 import type { ChartModel } from './series';
 
-const toData = (model: ChartModel) => [model.timestamps, ...drawOrder(model.series).map((s) => s.values)] as uPlot.AlignedData;
+const toData = (model: ChartModel) => [model.timestamps, ...drawnLines(model).map((s) => s.values)] as uPlot.AlignedData;
 
 /** 序列个数和颜色在创建实例时就定下,序列增减、切换主题或对比度时必须用新的 key 重建。 */
 function Plot({ model, onCursor }: { model: ChartModel; onCursor: (index: number | null) => void }) {

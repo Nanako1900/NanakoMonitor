@@ -95,6 +95,7 @@
 | `mem` / `surface` · `track`(非文字) | 5.04 · 4.35 | 7.05 · 5.64 |
 | `disk` / `surface` · `track`(非文字) | 4.23 · 3.65 | 8.35 · 6.68 |
 | `net` / `surface`(非文字) | 5.36 | 6.15 |
+| `net` / 描边底色 `surface`(非文字,ping 曲线穿过丢包色块时,见 [§6.3](#63-ping-图)) | 5.36 | 6.15 |
 | `cpu-2` / `surface`(非文字) | 3.12 | 4.91 |
 | `mem-2` / `surface`(非文字) | 3.07 | 4.94 |
 | `disk-2` / `surface`(非文字) | 3.08 | 5.73 |
@@ -384,7 +385,7 @@ flowchart TD
 数据来自 `PingHistoryResponse.targets`,**每个元素一张图**,按 `sort_order` 排序。窄屏一列,宽屏两列。
 
 - **标题**:`name` + 类型标签(`icmp` 显示"ICMP",`tcp` 显示"TCP")。标题右侧给出整个范围的汇总:"平均延迟 {avg} ms · 丢包 {Σloss_count / Σsent_count}%"。平均延迟取 `avg_rtt_ms` 非空点的平均值;全部为空时显示"平均延迟 —"。
-- **曲线**:`avg_rtt_ms`,`data-metric="net"`,颜色 `--chart-1`,Y 轴单位 ms,从 0 起。`null` 点断开曲线。
+- **曲线**:`avg_rtt_ms`,`data-metric="net"`,颜色 `--chart-1`,Y 轴单位 ms,从 0 起。`null` 点断开曲线。曲线下面先用同样的数据画一条 `--color-surface` 描边,每侧比曲线宽 2px:曲线穿过丢包色块时两侧仍是卡片底色,对比度不受色块深浅影响。描边不进图例。
 - **丢包着色**:对每个 `loss_rate > 0` 的点,在 `[timestamps[i], timestamps[i] + step_seconds)` 时段画满高的背景色块(画在曲线下层):
 
 | 丢包率 `loss_rate` | 颜色 |

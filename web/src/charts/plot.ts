@@ -90,8 +90,18 @@ function hatch(ctx: CanvasRenderingContext2D, x: number, y: number, width: numbe
 
 const isPeak = ({ stroke }: Pick<ChartSeries, 'stroke'>) => stroke === 'dashed';
 
-/** 长时间范围里曲线很密,峰值线画在下层才不会盖住平均值。 */
-export const drawOrder = (series: ChartSeries[]) => [...series].sort((a, b) => Number(isPeak(b)) - Number(isPeak(a)));
+/** 描边比曲线每侧宽 2px。相差 4px 时,uPlot 的像素对齐偏移在 1、1.5、2、3 倍屏上都与曲线相同,两侧等宽。 */
+const OUTLINE = 4;
+
+/**
+ * 实际交给 uPlot 的线,从下层到上层。
+ * 长时间范围里曲线很密,峰值线画在下层才不会盖住平均值。
+ * ping 图的曲线会穿过丢包色块,先用同样的数据画一条底色描边,曲线两侧始终是卡片底色(ui-spec §6.3)。
+ */
+export function drawnLines({ series, lossRate }: ChartModel): (ChartSeries & { outline?: boolean })[] {
+  const lines = [...series].sort((a, b) => Number(isPeak(b)) - Number(isPeak(a)));
+  return lossRate ? [...lines.map((s) => ({ ...s, outline: true })), ...lines] : lines;
+}
 
 /** 两侧都是空值的孤立点连不成线,单独画点,否则会看不见。 */
 export function isolatedPoints(values: ArrayLike<number | null | undefined>) {
@@ -151,19 +161,23 @@ export function plotOptions(
     ],
     series: [
       {},
-      ...drawOrder(series).map(({ label, color, stroke }) => ({
-        label,
-        stroke: token(`--chart-${color}`),
-        width: isPeak({ stroke }) ? 1 : 1.5,
-        fill: filled && !isPeak({ stroke }) ? token('--chart-fill') : undefined,
-        dash: DASHES[stroke],
-        points: {
-          show: () => false,
-          filter: (u: uPlot, index: number) => isolatedPoints(u.data[index]),
-          size: 4,
-          fill: token(`--chart-${color}`),
-        },
-      })),
+      ...drawnLines(getModel()).map(({ label, color, stroke, outline }) => {
+        const paint = token(outline ? '--color-surface' : `--chart-${color}`);
+        const extra = outline ? OUTLINE : 0;
+        return {
+          label,
+          stroke: paint,
+          width: (isPeak({ stroke }) ? 1 : 1.5) + extra,
+          fill: filled && !isPeak({ stroke }) ? token('--chart-fill') : undefined,
+          dash: DASHES[stroke],
+          points: {
+            show: () => false,
+            filter: (u: uPlot, index: number) => isolatedPoints(u.data[index]),
+            size: 4 + extra,
+            fill: paint,
+          },
+        };
+      }),
     ],
     hooks: {
       setCursor: [(u) => onCursor(u.cursor.idx ?? null)],

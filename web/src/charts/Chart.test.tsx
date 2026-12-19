@@ -91,3 +91,25 @@ it('颜色取自图表所在的元素,每张图用自己指标的颜色', () => 
   expect(read.mock.lastCall![0].closest('[data-metric]')!.getAttribute('data-metric')).toBe('mem');
   read.mockRestore();
 });
+
+it('ping 图在曲线下面垫一条同样数据的底色描边,其他图没有;图例不受影响', () => {
+  stubPlots();
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  const colors: Record<string, string> = { '--color-surface': '#fff', '--chart-1': '#5b5bd6' };
+  const read = vi
+    .spyOn(window, 'getComputedStyle')
+    .mockReturnValue({ getPropertyValue: (name: string) => colors[name] ?? '' } as CSSStyleDeclaration);
+
+  const { container } = render(<Chart model={{ ...model(['平均']), lossRate: [30, 60] }} refreshing={false} />);
+  const [options, data] = vi.mocked(uPlot).mock.lastCall!;
+  const [, outline, line] = options.series;
+  expect(options.series).toHaveLength(3);
+  expect([outline.stroke, line.stroke]).toEqual(['#fff', '#5b5bd6']);
+  expect(outline.width! - line.width!).toBe(4);
+  expect(data).toEqual([[0, 30], [1, 2], [1, 2]]);
+  expect(container.querySelectorAll('.chart-key')).toHaveLength(1);
+
+  render(<Chart model={model(['CPU'])} refreshing={false} />);
+  expect(vi.mocked(uPlot).mock.lastCall![0].series).toHaveLength(2);
+  read.mockRestore();
+});
